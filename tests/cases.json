@@ -1,0 +1,7 @@
+{
+  "crypto_x509_sema_round9": {
+    "arc": true,
+    "out": "tests/conformance/crypto_x509_sema_round9.out",
+    "src": "tests/conformance/crypto_x509_sema_round9.zan"
+  }
+}
