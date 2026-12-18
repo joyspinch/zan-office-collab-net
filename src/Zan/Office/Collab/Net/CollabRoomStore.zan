@@ -69,7 +69,7 @@ public class CollabRoomStore {
         if (path == null || path == "") { return; }
         string bak = path + ".bak";
         if (!File.Exists(path) && File.Exists(bak)) {
-            try { File.Move(bak, path); } catch (Exception) { }
+            try { File.Move(bak, path); } catch (Exception) { /* best-effort: ignore backup restore failure */ }
         }
     }
 
@@ -87,14 +87,14 @@ public class CollabRoomStore {
             }
             File.Move(tmp, path);
             if (movedBak && File.Exists(bak)) {
-                try { File.Delete(bak); } catch (Exception) { }
+                try { File.Delete(bak); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ }
             }
         } catch (Exception ex) {
             if (movedBak && !File.Exists(path) && File.Exists(bak)) {
-                try { File.Move(bak, path); } catch (Exception) { }
+                try { File.Move(bak, path); } catch (Exception) { /* best-effort: ignore backup restore failure */ }
             }
             if (File.Exists(tmp)) {
-                try { File.Delete(tmp); } catch (Exception) { }
+                try { File.Delete(tmp); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ }
             }
             throw ex;
         }
@@ -298,7 +298,7 @@ public class CollabRoomStore {
         CollabRoomStore.WriteAllTextAtomic(this.WalPath(room.roomId), "");
         if (oldSnapRev != nextSnapRev) {
             string oldPath = this.VersionedSnapPath(room.roomId, oldSnapRev);
-            if (File.Exists(oldPath)) { try { File.Delete(oldPath); } catch (Exception) { } }
+            if (File.Exists(oldPath)) { try { File.Delete(oldPath); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ } }
         }
     }
 
@@ -346,7 +346,7 @@ public class CollabRoomStore {
             CollabRoomStore.WriteAllTextAtomic(walPath, "");
             if (oldSnapRev != nextSnapRev) {
                 string oldPath = this.VersionedSnapPath(room.roomId, oldSnapRev);
-                if (File.Exists(oldPath)) { try { File.Delete(oldPath); } catch (Exception) { } }
+                if (File.Exists(oldPath)) { try { File.Delete(oldPath); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ } }
             }
         } else if (missingSnap) {
             string snapName = this.VersionedSnapFileName(room.roomId, room.snapshotRev);
@@ -498,7 +498,7 @@ public class CollabRoomStore {
                 if (r != null) {
                     list.Add(r);
                 }
-            } catch (Exception) { }
+            } catch (Exception) { /* best-effort: ignore optional file/probe read failure */ }
         }
         return list;
     }
