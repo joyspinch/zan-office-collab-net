@@ -5,14 +5,15 @@ description = "Production WebSocket transport, multi-room collaboration server, 
 author = "Zan Team"
 license = "MIT"
 catalog = "Zan.Office.Collab.Net"
+capabilities = ["File", "Native", "Net", "Process"]
 
 [dependencies]
-Zan.Bitable.Core = "^1.0.0"
-Zan.Docx = "^1.0.0"
-Zan.Json = "^1.0.0"
-Zan.Net = "^1.0.0"
-Zan.Office.Collab = "^1.0.0"
-Zan.Office.Core = "^1.0.0"
-Zan.Pptx = "^1.0.0"
-Zan.Security = "^1.0.0"
-Zan.Xlsx = "^1.0.0"
+Zan.Bitable.Core = { version = "^1.0.0", source = "github:joyspinch/zan-bitable-core#main" }
+Zan.Docx = { version = "^1.0.0", source = "github:joyspinch/zan-docx#main" }
+Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
+Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
+Zan.Office.Collab = { version = "^1.0.0", source = "github:joyspinch/zan-office-collab#main" }
+Zan.Office.Core = { version = "^1.0.0", source = "github:joyspinch/zan-office-core#main" }
+Zan.Pptx = { version = "^1.0.0", source = "github:joyspinch/zan-pptx#main" }
+Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }
+Zan.Xlsx = { version = "^1.0.0", source = "github:joyspinch/zan-xlsx#main" }
