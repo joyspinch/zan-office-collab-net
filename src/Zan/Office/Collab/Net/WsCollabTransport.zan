@@ -17,6 +17,7 @@ public abstract class ICollabWakeup {
 //   - 支持 ws:// 与 wss://（TLS）双协议传输
 //   - 独立后台线程运行 WebSocketClient/WssClient 建连 / 收发 / 心跳保活 / 指数退避自动重连
 //   - Mutex 隔离出站/入站队列与连接态事件，主线程/UI 线程调用 PollIncoming() 零阻塞排空
+[ThreadSafe]
 public class WsCollabTransport : ICollabTransport, IDisposable {
     public string host;
     public int port;
@@ -520,7 +521,8 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
                 this.ioLock.ReleaseMutex();
                 this.TriggerWake();
 
-                Task.Spawn(this.SendLoopAsync(ws, wss));
+                long sendLoopTask = Task.Spawn(this.SendLoopAsync(ws, wss));
+                try {
 
                 while (!this.ShouldStop() && WsCollabTransport.IsClientConnected(ws, wss)) {
                     string txt = "";
@@ -566,7 +568,10 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
                     }
                 }
 
-                this.MarkConnectionDropped(ws, wss);
+                } finally {
+                    this.MarkConnectionDropped(ws, wss);
+                    await Task.HandleToTask(sendLoopTask);
+                }
 
                 if (!this.ShouldStop()) {
                     int waitMs = WsCollabTransport.ApplyBackoffJitter(this.reconnectDelayMs, Environment.TickCount64);

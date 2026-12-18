@@ -21,6 +21,8 @@ public class CollabClientConn {
     private bool aborted;
     public long maxOutboundBytes = 33554432L;
     private bool sendDraining;
+    private long drainTask;
+    private long closeTask;
 
     public CollabClientConn(WebSocketConnection wsConn, WssConnection wssConn) {
         this.wsConn = wsConn;
@@ -28,6 +30,12 @@ public class CollabClientConn {
         this.sendLock = new Mutex();
         this.sendQueue = new Queue<string>();
         this.sendDraining = false;
+        this.drainTask = 0;
+        this.closeTask = 0;
+    }
+
+    internal void TrackDrainTask(long handle) {
+        this.drainTask = handle;
     }
 
     public bool IsConnected() {
@@ -163,10 +171,10 @@ public class CollabClientConn {
             return;
         }
         if (this.wsConn != null) {
-            try { this.wsConn.CloseAsync(); } catch (Exception) { /* best-effort: preserve original error over resource close/dispose failure */ }
+            try { this.closeTask = Task.Spawn(this.wsConn.CloseAsync()); } catch (Exception) { /* best-effort: preserve original error over resource close/dispose failure */ }
         }
         if (this.wssConn != null) {
-            try { this.wssConn.CloseAsync(); } catch (Exception) { /* best-effort: ignore non-fatal transport send/flush failure */ }
+            try { this.closeTask = Task.Spawn(this.wssConn.CloseAsync()); } catch (Exception) { /* best-effort: ignore non-fatal transport send/flush failure */ }
         }
     }
 }
@@ -318,6 +326,7 @@ public class CollabWsServer : IDisposable {
     public long maxOutboundBytesPerClient = 33554432L;
     private long outboundOverflows;
     long lastSweepMs;
+    private long serverTask;
 
     public long OutboundOverflowCount() {
         this.stateLock.WaitOne();
@@ -356,7 +365,7 @@ public class CollabWsServer : IDisposable {
         if (drainTargets == null) { return; }
         for (int i = 0; i < drainTargets.Count; i = i + 1) {
             CollabClientConn c = drainTargets[i];
-            if (c != null) { Task.Spawn(c.StartDrainOutboundAsync()); }
+            if (c != null) { c.TrackDrainTask(Task.Spawn(c.StartDrainOutboundAsync())); }
         }
     }
 
@@ -575,11 +584,11 @@ public class CollabWsServer : IDisposable {
         if (this.wss != null) {
             this.wss.OnContextMessage(this.OnWssMessage);
             this.wss.OnClose(this.OnWssClose);
-            Task.Spawn(this.wss.Start());
+            this.serverTask = Task.Spawn(this.wss.Start());
         } else if (this.ws != null) {
             this.ws.OnContextMessage(this.OnWsMessage);
             this.ws.OnClose(this.OnWsClose);
-            Task.Spawn(this.ws.Start());
+            this.serverTask = Task.Spawn(this.ws.Start());
         }
     }
 
