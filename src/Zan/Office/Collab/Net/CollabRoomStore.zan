@@ -359,11 +359,30 @@ public class CollabRoomStore {
         }
     }
 
+    private const long MaxMetaBytes = 4194304L;
+    private const long MaxSnapBytes = 134217728L;
+    private const long MaxWalBytes = 67108864L;
+    private const long MaxVersionsBytes = 134217728L;
+
+    private static bool TryReadBounded(string path, long maxBytes, out string content) {
+        content = "";
+        try {
+            if (path == null || path == "" || !File.Exists(path)) { return false; }
+            long sz = File.GetSize64(path);
+            if (sz < 0L || sz > maxBytes) { return false; }
+            content = File.ReadAllText(path);
+            return true;
+        } catch (Exception) {
+            content = "";
+            return false;
+        }
+    }
+
     public CollabServerRoom LoadRoomByMetaPath(string metaPath) {
         if (metaPath == null) { return null; }
         CollabRoomStore.RecoverBackupIfNeeded(metaPath);
-        if (!File.Exists(metaPath)) { return null; }
-        string metaRaw = File.ReadAllText(metaPath);
+        string metaRaw = "";
+        if (!CollabRoomStore.TryReadBounded(metaPath, MaxMetaBytes, out metaRaw)) { return null; }
         JsonValue meta = CollabJsonUtil.SafeParse(metaRaw);
         if (meta == null || !meta.IsObject()) { return null; }
 
@@ -389,7 +408,10 @@ public class CollabRoomStore {
             // fail-closed：快照版本 > 0 但快照文件丢失时拒绝静默加载空文档
             return null;
         }
-        string snapData = snapExists ? File.ReadAllText(snapPath) : "";
+        string snapData = "";
+        if (snapExists && !CollabRoomStore.TryReadBounded(snapPath, MaxSnapBytes, out snapData)) {
+            return null;
+        }
         ICollabDocDriver driver = CollabRoomStore.CreateDriverFromSnapshot(kind, snapData);
         CollabServerRoom room = new CollabServerRoom(roomId, docId, driver, snapData);
         room.snapshotRev = snapRev;
@@ -422,8 +444,8 @@ public class CollabRoomStore {
 
         string walPath = this.WalPath(roomId);
         CollabRoomStore.RecoverBackupIfNeeded(walPath);
-        if (File.Exists(walPath)) {
-            string walRaw = File.ReadAllText(walPath);
+        string walRaw = "";
+        if (CollabRoomStore.TryReadBounded(walPath, MaxWalBytes, out walRaw)) {
             List<string> lines = CollabRoomStore.SplitLines(walRaw);
             for (int i = 0; i < lines.Count; i = i + 1) {
                 string line = lines[i].Trim();
@@ -458,8 +480,8 @@ public class CollabRoomStore {
         }
         string verPath = this.VersionsPath(roomId);
         CollabRoomStore.RecoverBackupIfNeeded(verPath);
-        if (File.Exists(verPath)) {
-            string verRaw = File.ReadAllText(verPath);
+        string verRaw = "";
+        if (CollabRoomStore.TryReadBounded(verPath, MaxVersionsBytes, out verRaw)) {
             JsonValue verObj = CollabJsonUtil.SafeParse(verRaw);
             if (verObj != null && verObj.IsObject()) {
                 int nSeq = verObj.Int("nextVersionSeq", 1);
