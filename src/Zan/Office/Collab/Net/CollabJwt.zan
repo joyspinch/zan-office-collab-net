@@ -31,7 +31,15 @@ public static class CollabJwt {
     public static string SignHs256(string payloadJson, string secret) {
         if (secret == null || secret == "") { return ""; }
         string raw = (payloadJson == null || payloadJson.Trim() == "") ? "{}" : payloadJson;
-        if (raw != "{}" && !CollabJsonUtil.IsJsonObject(raw)) { return ""; }
+        if (raw != "{}") {
+            bool valid = false;
+            try {
+                valid = JsonDoc.ParseScoped<bool>(raw, doc => doc != null && doc.root >= 0 && doc.KindAt(doc.root) == 5 && doc.MaxValueDepth() <= 64);
+            } catch (Exception) {
+                valid = false;
+            }
+            if (!valid) { return ""; }
+        }
         return Jwt.CreateHs256(raw, secret);
     }
 
