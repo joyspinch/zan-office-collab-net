@@ -62,8 +62,10 @@ public partial class CollabWsServer {
                 i = ve;
                 if (key == "roomId" || key == "senderClientId" || key == "permJson") {
                     string quoted = b.ToStr(vs, ve - vs);
-                    JsonValue jv = CollabJsonUtil.SafeParse("{\"v\":" + quoted + "}");
-                    string sVal = (jv != null && jv.IsObject()) ? jv.Str("v", "") : "";
+                    string sVal = "";
+                    try {
+                        sVal = JsonDoc.ParseScoped<string>("{\"v\":" + quoted + "}", doc => (doc != null && doc.root >= 0 && doc.KindAt(doc.root) == 5) ? doc.Str(doc.root, "v", "") : "");
+                    } catch (Exception) { sVal = ""; }
                     if (key == "roomId") { outRoomId = sVal; }
                     else if (key == "senderClientId") { outSenderCid = sVal; }
                     else { outPermJson = sVal; }
@@ -116,10 +118,17 @@ public partial class CollabWsServer {
             if (relIdx < 0) { break; }
             int pIdx = tailStart + relIdx;
             string tailObj = "{" + rawMsg.Substring(pIdx);
-            JsonValue tj = CollabJsonUtil.SafeParse(tailObj);
-            if (tj != null && tj.IsObject() && tj.Get("permJson") != null) {
-                return tj.Str("permJson", "");
-            }
+            bool found = false;
+            string foundVal = "";
+            try {
+                JsonDoc.ParseScoped(tailObj, doc => {
+                    if (doc != null && doc.root >= 0 && doc.KindAt(doc.root) == 5 && doc.Has(doc.root, "permJson")) {
+                        found = true;
+                        foundVal = doc.Str(doc.root, "permJson", "");
+                    }
+                });
+            } catch (Exception) { found = false; }
+            if (found) { return foundVal; }
             searchEnd = pIdx;
         }
         return "";

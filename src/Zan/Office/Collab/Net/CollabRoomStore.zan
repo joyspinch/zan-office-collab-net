@@ -134,18 +134,9 @@ public class CollabRoomStore {
             for (int i = 0; i < room.versionHistory.Count; i = i + 1) {
                 CollabVersionSnapshot vs = room.versionHistory[i];
                 if (vs == null || vs.meta == null) { continue; }
-                CollabVersionMeta m = vs.meta;
-                w.Obj()
-                    .Obj("meta")
-                        .Set("versionId", m.versionId == null ? "" : m.versionId)
-                        .Set("rev", m.rev)
-                        .Set("label", m.label == null ? "" : m.label)
-                        .Set("authorId", m.authorId == null ? "" : m.authorId)
-                        .Set("authorName", m.authorName == null ? "" : m.authorName)
-                        .Set("createdAtMs", m.createdAtMs)
-                    .EndObj()
-                    .Set("snapshotData", vs.snapshotData == null ? "" : vs.snapshotData)
-                .EndObj();
+                w.Obj().WritePropertyName("meta");
+                vs.meta.WriteJson(w);
+                w.Set("snapshotData", vs.snapshotData == null ? "" : vs.snapshotData).EndObj();
             }
         }
         w.EndArr().EndObj();
@@ -153,10 +144,7 @@ public class CollabRoomStore {
     }
 
     public static CollabDocKind DocKindFromInt(int v) {
-        if (v == 1) { return CollabDocKind.Xlsx; }
-        if (v == 3) { return CollabDocKind.Docx; }
-        if (v == 4) { return CollabDocKind.Pptx; }
-        return CollabDocKind.Bitable;
+        return CollabJsonUtil.DocKindOf(v);
     }
 
     public static ICollabDocDriver CreateDriverFromSnapshot(CollabDocKind kind, string snapshotData) {
@@ -301,10 +289,12 @@ public class CollabRoomStore {
         if (room == null || committedOps == null || committedOps.Count == 0) { return; }
         this.EnsureDir();
         StringBuilder sb = new StringBuilder();
+        JsonWriter w = new JsonWriter(sb);
         for (int i = 0; i < committedOps.Count; i = i + 1) {
             CollabOp op = committedOps[i];
             if (op == null) { continue; }
-            sb.Append(op.ToJsonValue().ToJson());
+            w.Reset(sb);
+            op.WriteJson(w);
             sb.Append("\n");
         }
         string batch = sb.ToString();
@@ -421,13 +411,11 @@ public class CollabRoomStore {
             for (int i = 0; i < lines.Count; i = i + 1) {
                 string line = lines[i].Trim();
                 if (line == "") { continue; }
-                JsonValue opJson = CollabJsonUtil.SafeParse(line);
-                if (opJson == null) {
+                CollabOp op = CollabOp.FromJson(line);
+                if (op == null) {
                     if (i == lines.Count - 1) { break; }
                     continue;
                 }
-                CollabOp op = CollabOp.FromJsonValue(opJson);
-                if (op == null) { continue; }
                 if (op.opId != "") {
                     room.RecordProcessedOp(op.opId, op.serverRev);
                 }
@@ -453,36 +441,28 @@ public class CollabRoomStore {
         CollabRoomStore.RecoverBackupIfNeeded(verPath);
         string verRaw = "";
         if (CollabRoomStore.TryReadBounded(verPath, MaxVersionsBytes, out verRaw)) {
-            JsonDoc verDoc = null;
-            try { verDoc = JsonDoc.Parse(verRaw); } catch (Exception) { verDoc = null; }
-            if (verDoc != null && verDoc.root >= 0 && verDoc.KindAt(verDoc.root) == 5) {
-                int vr = verDoc.root;
-                int nSeq = verDoc.Int(vr, "nextVersionSeq", 1);
-                if (nSeq > room.nextVersionSeq) { room.nextVersionSeq = nSeq; }
-                int vArr = verDoc.Get(vr, "versions");
-                if (vArr >= 0 && verDoc.KindAt(vArr) == 4) {
-                    int n = verDoc.Count(vArr);
-                    int c = verDoc.FirstChild(vArr);
-                    for (int vi = 0; vi < n && c >= 0; vi = vi + 1) {
-                        if (verDoc.KindAt(c) == 5) {
-                            int ms = verDoc.Get(c, "meta");
-                            if (ms >= 0 && verDoc.KindAt(ms) == 5) {
-                                CollabVersionMeta vm = new CollabVersionMeta(
-                                    verDoc.Str(ms, "versionId", ""),
-                                    verDoc.Long(ms, "rev", 0L),
-                                    verDoc.Str(ms, "label", ""),
-                                    verDoc.Str(ms, "authorId", ""),
-                                    verDoc.Str(ms, "authorName", ""),
-                                    verDoc.Long(ms, "createdAtMs", 0L)
-                                );
-                                string vSnap = verDoc.Str(c, "snapshotData", "");
-                                room.versionHistory.Add(new CollabVersionSnapshot(vm, vSnap));
+            try {
+                JsonDoc.ParseScoped(verRaw, verDoc => {
+                    if (verDoc == null || verDoc.root < 0 || verDoc.KindAt(verDoc.root) != 5) { return; }
+                    int vr = verDoc.root;
+                    int nSeq = verDoc.Int(vr, "nextVersionSeq", 1);
+                    if (nSeq > room.nextVersionSeq) { room.nextVersionSeq = nSeq; }
+                    int vArr = verDoc.Get(vr, "versions");
+                    if (vArr >= 0 && verDoc.KindAt(vArr) == 4) {
+                        int n = verDoc.Count(vArr);
+                        int c = verDoc.FirstChild(vArr);
+                        for (int vi = 0; vi < n && c >= 0; vi = vi + 1) {
+                            if (verDoc.KindAt(c) == 5) {
+                                CollabVersionMeta vm = CollabVersionMeta.FromDoc(verDoc, verDoc.Get(c, "meta"));
+                                if (vm != null) {
+                                    room.versionHistory.Add(new CollabVersionSnapshot(vm, verDoc.Str(c, "snapshotData", "")));
+                                }
                             }
+                            c = verDoc.NextSibling(c);
                         }
-                        c = verDoc.NextSibling(c);
                     }
-                }
-            }
+                });
+            } catch (Exception) { }
         }
         return room;
     }
