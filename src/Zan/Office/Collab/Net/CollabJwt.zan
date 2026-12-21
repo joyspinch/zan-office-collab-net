@@ -2,21 +2,12 @@ using System;
 using System.Collections.Generic;
 using Zan.Json;
 using Zan.Security.Cryptography;
-using System.Text;
 using Zan.Office.Collab;
 
 namespace Zan.Office.Collab.Net;
 
-// Stateless RFC 7519 HMAC-SHA256 (HS256) JWT utility for enterprise Collab Server auth.
-// Claims supported:
-//   - sub   (string): authoritative userId
-//   - name  (string): display userName
-//   - dept  (string): deptId
-//   - role  (string): "admin"|"manager"|"editor"|"commenter"|"viewer"
-//   - bits  (int)   : optional explicit CollabPermBits mask (overrides role if > 0)
-//   - room  (string): optional room restriction (if non-empty, must match env.roomId)
-//   - exp   (int64) : expiration UTC unix seconds (reject if nowSec >= exp; fail-closed if malformed)
-//   - nbf   (int64) : not-before UTC unix seconds (reject if nowSec < nbf; fail-closed if malformed)
+// Stateless RFC 7519 HS256 JWT facade for enterprise Collab Server auth,
+// backed directly by zero-DOM Zan.Security.Cryptography.Jwt + JsonDoc.
 public static class CollabJwt {
     public static string Base64UrlEncode(byte[] data) {
         if (data == null || data.Length == 0) { return ""; }
@@ -31,148 +22,87 @@ public static class CollabJwt {
         if (decoded == null || outLen[0] < 0) { return null; }
         if (decoded.Length == outLen[0]) { return decoded; }
         byte[] exact = new byte[outLen[0]];
-        for (int i = 0; i < outLen[0]; i = i + 1) { exact[i] = decoded[i]; }
+        if (outLen[0] > 0) {
+            Buffer.BlockCopy(decoded, 0, exact, 0, outLen[0]);
+        }
         return exact;
-    }
-
-    public static bool ConstantTimeBytesEqual(byte[] a, byte[] b) {
-        if (a == null || b == null || a.Length != b.Length) { return false; }
-        int diff = 0;
-        for (int i = 0; i < a.Length; i = i + 1) {
-            diff = diff | ((a[i] & 255) ^ (b[i] & 255));
-        }
-        return diff == 0;
-    }
-
-    private static const int MaxJsonDepth = 64;
-
-    private static bool HasDuplicateKeys(JsonValue node) {
-        return CollabJwt.HasDuplicateKeysDepth(node, 0);
-    }
-
-    private static bool HasDuplicateKeysDepth(JsonValue node, int depth) {
-        if (node == null) { return false; }
-        if (depth > CollabJwt.MaxJsonDepth) { return true; }
-        if (node.IsObject()) {
-            int n = node.Count();
-            if (n > 1) {
-                HashSet<string> seen = new HashSet<string>();
-                for (int i = 0; i < n; i = i + 1) {
-                    string key = node.KeyAt(i);
-                    if (seen.Contains(key)) { return true; }
-                    seen.Add(key);
-                    if (CollabJwt.HasDuplicateKeysDepth(node.ValAt(i), depth + 1)) { return true; }
-                }
-            } else if (n == 1) {
-                if (CollabJwt.HasDuplicateKeysDepth(node.ValAt(0), depth + 1)) { return true; }
-            }
-        } else if (node.IsArray()) {
-            int count = node.Count();
-            for (int i = 0; i < count; i = i + 1) {
-                if (CollabJwt.HasDuplicateKeysDepth(node.At(i), depth + 1)) { return true; }
-            }
-        }
-        return false;
     }
 
     public static string SignHs256(string payloadJson, string secret) {
         if (secret == null || secret == "") { return ""; }
-        string pay = payloadJson == null ? "{}" : payloadJson;
-        JsonValue pJson = null;
-        try { pJson = JsonValue.Parse(pay); } catch (Exception) { return ""; }
-        if (pJson == null || !pJson.IsObject() || CollabJwt.HasDuplicateKeys(pJson)) { return ""; }
-        string hdr = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
-        string h64 = CollabJwt.Base64UrlEncode(Encoding.GetBytes(hdr));
-        string p64 = CollabJwt.Base64UrlEncode(Encoding.GetBytes(pay));
-        string signingInput = h64 + "." + p64;
-        byte[] sig = Hmac.Sha256(Encoding.GetBytes(secret), Encoding.GetBytes(signingInput));
-        string s64 = CollabJwt.Base64UrlEncode(sig);
-        return signingInput + "." + s64;
+        return Jwt.CreateHs256(payloadJson == null ? "{}" : payloadJson, secret);
     }
 
-    private static JsonValue VerifyHs256Core(string token, string secret, long nowUnixSec, out string payloadJson) {
-        payloadJson = "";
-        if (token == null || secret == null || token == "" || secret == "" || token.Length > 65536) { return null; }
-        int d1 = token.IndexOf(".");
-        if (d1 <= 0 || d1 > 8192) { return null; }
-        int d2 = token.IndexOf(".", d1 + 1);
-        if (d2 <= d1 + 1 || token.IndexOf(".", d2 + 1) >= 0) { return null; }
-        string h64 = token.Substring(0, d1);
-        string p64 = token.Substring(d1 + 1, d2 - d1 - 1);
-        string s64 = token.Substring(d2 + 1);
-        if (s64 == "") { return null; }
+    public static string SignHs256<T>(T claims, string secret) {
+        if ((object)claims == null || secret == null || secret == "") { return ""; }
+        return Jwt.SignHs256<T>(claims, secret);
+    }
 
-        byte[] hdrBytes = CollabJwt.Base64UrlDecode(h64);
-        byte[] payBytes = CollabJwt.Base64UrlDecode(p64);
-        byte[] sigBytes = CollabJwt.Base64UrlDecode(s64);
-        if (hdrBytes == null || payBytes == null || sigBytes == null || sigBytes.Length != 32) { return null; }
+    public static string SignUser(string userId, string userName, string role, string roomId, long expUnixSec, string secret) {
+        if (userId == null || userId == "" || secret == null || secret == "") { return ""; }
+        string payload = Json.Obj(
+            "sub", userId,
+            "name", (userName != null && userName != "") ? userName : userId,
+            "role", (role != null && role != "") ? role : "editor",
+            "room", roomId != null ? roomId : "",
+            "exp", expUnixSec
+        );
+        return Jwt.CreateHs256(payload, secret);
+    }
 
-        JsonValue hJson = null;
-        try { hJson = JsonValue.Parse(Encoding.GetString(hdrBytes)); } catch (Exception) { return null; }
-        if (hJson == null || !hJson.IsObject() || CollabJwt.HasDuplicateKeys(hJson)) { return null; }
-        JsonValue algVal = hJson.Get("alg");
-        if (algVal == null || !algVal.IsString() || algVal.AsString("") != "HS256") { return null; }
-
-        string signingInput = h64 + "." + p64;
-        byte[] expected = Hmac.Sha256(Encoding.GetBytes(secret), Encoding.GetBytes(signingInput));
-        if (!CollabJwt.ConstantTimeBytesEqual(sigBytes, expected)) { return null; }
-
-        string payStr = Encoding.GetString(payBytes);
-        JsonValue pJson = null;
-        try { pJson = JsonValue.Parse(payStr); } catch (Exception) { return null; }
-        if (pJson == null || !pJson.IsObject() || CollabJwt.HasDuplicateKeys(pJson)) { return null; }
-
+    private static JwtToken ParseVerified(string token, string secret, long nowUnixSec) {
+        if (token == null || secret == null || token == "" || secret == "") { return null; }
         long now = nowUnixSec > 0L ? nowUnixSec : (DateTime.UtcNow().ToUnixMilliseconds() / 1000L);
-        if (pJson.Has("exp")) {
-            JsonValue expVal = pJson.Get("exp");
-            if (expVal == null || !expVal.IsInt()) { return null; }
-            long exp = pJson.Long("exp", -1L);
-            if (exp <= 0L || now >= exp) { return null; }
-        }
-        if (pJson.Has("nbf")) {
-            JsonValue nbfVal = pJson.Get("nbf");
-            if (nbfVal == null || !nbfVal.IsInt()) { return null; }
-            long nbf = pJson.Long("nbf", -1L);
-            if (nbf < 0L || now < nbf) { return null; }
-        }
-
-        payloadJson = payStr;
-        return pJson;
+        JwtToken parsed = Jwt.ParseHs256(token, secret, now);
+        if (!parsed.IsValid()) { return null; }
+        JsonDoc doc = parsed.PayloadDoc();
+        if (doc == null || doc.root < 0) { return null; }
+        int expSlot = doc.Get(doc.root, "exp");
+        if (expSlot >= 0 && doc.LongAt(expSlot, -1L) <= 0L) { return null; }
+        return parsed;
     }
 
     public static bool VerifyHs256(string token, string secret, long nowUnixSec, out string payloadJson) {
-        return CollabJwt.VerifyHs256Core(token, secret, nowUnixSec, out payloadJson) != null;
+        payloadJson = "";
+        JwtToken parsed = CollabJwt.ParseVerified(token, secret, nowUnixSec);
+        if (parsed == null) { return false; }
+        payloadJson = parsed.PayloadJson();
+        return true;
     }
 
     public static CollabUserCtx VerifyToUserCtx(string token, string secret, string expectedRoomId, long nowUnixSec) {
-        string payStr = "";
-        JsonValue jo = CollabJwt.VerifyHs256Core(token, secret, nowUnixSec, out payStr);
-        if (jo == null) { return null; }
+        JwtToken parsed = CollabJwt.ParseVerified(token, secret, nowUnixSec);
+        if (parsed == null) { return null; }
+        JsonDoc doc = parsed.PayloadDoc();
+        int r = doc.root;
 
-        if (jo.Has("room")) {
-            JsonValue rv = jo.Get("room");
-            if (rv != null && !rv.IsNull() && !rv.IsString()) { return null; }
+        int roomSlot = doc.Get(r, "room");
+        string roomClaim = "";
+        if (roomSlot >= 0) {
+            int rk = doc.KindAt(roomSlot);
+            if (rk != 0 && rk != 3) { return null; }
+            if (rk == 3) { roomClaim = doc.StrAt(roomSlot, ""); }
         }
-        string roomClaim = jo.Str("room", "");
         if (roomClaim != "" && expectedRoomId != null && expectedRoomId != "" && roomClaim != expectedRoomId) {
             return null;
         }
 
-        string sub = jo.Str("sub", "");
-        if (sub == "") { sub = jo.Str("userId", ""); }
+        string sub = doc.Str(r, "sub", "");
+        if (sub == "") { sub = doc.Str(r, "userId", ""); }
         if (sub == "") { return null; }
-        string name = jo.Str("name", "");
+        string name = doc.Str(r, "name", "");
         if (name == "") { name = sub; }
-        string dept = jo.Str("dept", "");
+        string dept = doc.Str(r, "dept", "");
 
         int bits = 0;
-        if (jo.Has("bits")) {
-            JsonValue bv = jo.Get("bits");
-            if (bv == null || !bv.IsInt()) { return null; }
-            bits = jo.Int("bits", 0);
-            if (bits < 0) { return null; }
+        int bitsSlot = doc.Get(r, "bits");
+        if (bitsSlot >= 0) {
+            if ((int)(doc.slots[bitsSlot].a & 255L) != 2) { return null; }
+            long bVal = doc.slots[bitsSlot].b;
+            if (bVal < 0L || bVal > 2147483647L) { return null; }
+            bits = (int)bVal;
         }
-        string role = jo.Str("role", "editor").ToLower();
+        string role = doc.Str(r, "role", "editor").ToLower();
         if (bits <= 0) {
             if (role == "admin" || role == "manager" || role == "owner") { bits = CollabPermBits.RoleManager; }
             else if (role == "editor") { bits = CollabPermBits.RoleEditor; }

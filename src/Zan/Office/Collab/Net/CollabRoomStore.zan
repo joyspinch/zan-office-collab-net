@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Zan.Json;
 using Zan.Office.Core;
 using Zan.Bitable.Core;
@@ -69,7 +70,7 @@ public class CollabRoomStore {
         if (path == null || path == "") { return; }
         string bak = path + ".bak";
         if (!File.Exists(path) && File.Exists(bak)) {
-            try { File.Move(bak, path); } catch (Exception) { /* best-effort: ignore backup restore failure */ }
+            try { File.Move(bak, path); } catch (Exception) { }
         }
     }
 
@@ -87,14 +88,14 @@ public class CollabRoomStore {
             }
             File.Move(tmp, path);
             if (movedBak && File.Exists(bak)) {
-                try { File.Delete(bak); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ }
+                try { File.Delete(bak); } catch (Exception) { }
             }
         } catch (Exception ex) {
             if (movedBak && !File.Exists(path) && File.Exists(bak)) {
-                try { File.Move(bak, path); } catch (Exception) { /* best-effort: ignore backup restore failure */ }
+                try { File.Move(bak, path); } catch (Exception) { }
             }
             if (File.Exists(tmp)) {
-                try { File.Delete(tmp); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ }
+                try { File.Delete(tmp); } catch (Exception) { }
             }
             throw ex;
         }
@@ -127,21 +128,28 @@ public class CollabRoomStore {
     public void SaveRoomVersions(CollabServerRoom room) {
         if (room == null) { return; }
         this.EnsureDir();
-        JsonValue root = JsonValue.NewObject();
-        root.PutInt("nextVersionSeq", (long)room.nextVersionSeq);
-        JsonValue arr = JsonValue.NewArray();
+        JsonWriter w = new JsonWriter();
+        w.Obj().Set("nextVersionSeq", (long)room.nextVersionSeq).Arr("versions");
         if (room.versionHistory != null) {
             for (int i = 0; i < room.versionHistory.Count; i = i + 1) {
                 CollabVersionSnapshot vs = room.versionHistory[i];
                 if (vs == null || vs.meta == null) { continue; }
-                JsonValue item = JsonValue.NewObject();
-                item.Put("meta", vs.meta.ToJsonValue());
-                item.PutStr("snapshotData", vs.snapshotData == null ? "" : vs.snapshotData);
-                arr.Append(item);
+                CollabVersionMeta m = vs.meta;
+                w.Obj()
+                    .Obj("meta")
+                        .Set("versionId", m.versionId == null ? "" : m.versionId)
+                        .Set("rev", m.rev)
+                        .Set("label", m.label == null ? "" : m.label)
+                        .Set("authorId", m.authorId == null ? "" : m.authorId)
+                        .Set("authorName", m.authorName == null ? "" : m.authorName)
+                        .Set("createdAtMs", m.createdAtMs)
+                    .EndObj()
+                    .Set("snapshotData", vs.snapshotData == null ? "" : vs.snapshotData)
+                .EndObj();
             }
         }
-        root.Put("versions", arr);
-        CollabRoomStore.WriteAllTextAtomic(this.VersionsPath(room.roomId), root.ToJson());
+        w.EndArr().EndObj();
+        CollabRoomStore.WriteAllTextAtomic(this.VersionsPath(room.roomId), w.ToJson());
     }
 
     public static CollabDocKind DocKindFromInt(int v) {
@@ -155,35 +163,22 @@ public class CollabRoomStore {
         if (kind == CollabDocKind.Xlsx) {
             Workbook wb = new Workbook();
             XlsxCollabDriver xd = new XlsxCollabDriver(wb);
-            if (snapshotData != null && snapshotData != "") {
-                xd.ImportSnapshot(snapshotData);
-            }
+            if (snapshotData != null && snapshotData != "") { xd.ImportSnapshot(snapshotData); }
             return xd;
         }
         if (kind == CollabDocKind.Docx) {
             DocxCollabDriver dd = new DocxCollabDriver(null);
-            if (snapshotData != null && snapshotData != "") {
-                dd.ImportSnapshot(snapshotData);
-            }
+            if (snapshotData != null && snapshotData != "") { dd.ImportSnapshot(snapshotData); }
             return dd;
         }
         if (kind == CollabDocKind.Pptx) {
             PptxCollabDriver pd = new PptxCollabDriver(null);
-            if (snapshotData != null && snapshotData != "") {
-                pd.ImportSnapshot(snapshotData);
-            }
+            if (snapshotData != null && snapshotData != "") { pd.ImportSnapshot(snapshotData); }
             return pd;
         }
         BitableCollabDriver bd = new BitableCollabDriver(null);
-        if (snapshotData != null && snapshotData != "") {
-            bd.ImportSnapshot(snapshotData);
-        }
+        if (snapshotData != null && snapshotData != "") { bd.ImportSnapshot(snapshotData); }
         return bd;
-    }
-
-    public void WriteMetaWithSnapFile(CollabServerRoom room, string snapFileName) {
-        if (room == null) { return; }
-        this.WriteMetaWithSnapRev(room, snapFileName, room.snapshotRev);
     }
 
     public void WriteMeta(CollabServerRoom room) {
@@ -198,7 +193,7 @@ public class CollabRoomStore {
             CollabRoomStore.WriteAllTextAtomic(curSnapPath, room.cachedSnapshotData);
             snapFileName = curSnap;
         }
-        this.WriteMetaWithSnapFile(room, snapFileName);
+        this.WriteMetaWithSnapRev(room, snapFileName, room.snapshotRev);
     }
 
     public void SaveRoomSnapshot(CollabServerRoom room) {
@@ -211,53 +206,47 @@ public class CollabRoomStore {
         }
         string snapName = this.VersionedSnapFileName(room.roomId, room.snapshotRev);
         CollabRoomStore.WriteAllTextAtomic(Path.Combine(this.dataDir, snapName), snap == null ? "" : snap);
-        this.WriteMetaWithSnapFile(room, snapName);
+        this.WriteMetaWithSnapRev(room, snapName, room.snapshotRev);
     }
 
-    public void WriteMetaWithSnapRev(CollabServerRoom room, string snapFileName, long snapRevOverride) {
+    void WriteMetaWithSnapRev(CollabServerRoom room, string snapFileName, long snapRevOverride) {
         if (room == null) { return; }
         this.EnsureDir();
-        JsonValue jo = JsonValue.NewObject();
-        jo.PutStr("roomId", room.roomId);
-        jo.PutStr("docId", room.docId);
         int dk = room.driver != null ? (int)room.driver.DocKind() : 2;
-        jo.PutInt("docKind", (long)dk);
-        jo.PutInt("snapshotRev", snapRevOverride);
-        jo.PutInt("serverRev", room.serverRev);
+        JsonWriter w = new JsonWriter();
+        w.Obj()
+            .Set("roomId", room.roomId == null ? "" : room.roomId)
+            .Set("docId", room.docId == null ? "" : room.docId)
+            .Set("docKind", (long)dk)
+            .Set("snapshotRev", snapRevOverride)
+            .Set("serverRev", room.serverRev);
         if (snapFileName != null && snapFileName != "") {
-            jo.PutStr("snapshotFile", snapFileName);
+            w.Set("snapshotFile", snapFileName);
         }
         if (room.lastAckedSeq != null && room.lastAckedSeq.Count > 0) {
-            JsonValue ackArr = JsonValue.NewArray();
-            List<string> ackKeys = room.lastAckedSeq.Keys;
-            for (int i = 0; i < ackKeys.Count; i = i + 1) {
-                string ck = ackKeys[i];
+            w.Arr("lastAckedSeq");
+            foreach (string ck in room.lastAckedSeq) {
                 long seqV = 0L;
                 if (room.lastAckedSeq.TryGetValue(ck, out seqV) && seqV > 0L) {
-                    JsonValue item = JsonValue.NewObject();
-                    item.PutStr("c", ck);
-                    item.PutInt("s", seqV);
-                    ackArr.Append(item);
+                    w.Obj().Set("c", ck).Set("s", seqV).EndObj();
                 }
             }
-            jo.Set("lastAckedSeq", ackArr);
+            w.EndArr();
         }
         List<string> recentOps = room.GetRecentProcessedOpIds(256);
         if (recentOps.Count > 0) {
-            JsonValue opArr = JsonValue.NewArray();
+            w.Arr("processedOpIds");
             for (int i = 0; i < recentOps.Count; i = i + 1) {
                 string oid = recentOps[i];
                 long orev = 0L;
                 if (room.processedOpIds.TryGetValue(oid, out orev)) {
-                    JsonValue item = JsonValue.NewObject();
-                    item.PutStr("id", oid);
-                    item.PutInt("rev", orev);
-                    opArr.Append(item);
+                    w.Obj().Set("id", oid).Set("rev", orev).EndObj();
                 }
             }
-            jo.Set("processedOpIds", opArr);
+            w.EndArr();
         }
-        CollabRoomStore.WriteAllTextAtomic(this.MetaPath(room.roomId), jo.ToJson());
+        w.EndObj();
+        CollabRoomStore.WriteAllTextAtomic(this.MetaPath(room.roomId), w.ToJson());
     }
 
     public void SaveRoom(CollabServerRoom room) {
@@ -265,6 +254,10 @@ public class CollabRoomStore {
     }
 
     public void SaveRoomEx(CollabServerRoom room, bool clearOpLog) {
+        this.CompactRoomSnapshot(room, true, clearOpLog);
+    }
+
+    void CompactRoomSnapshot(CollabServerRoom room, bool saveVersions, bool clearOpLog) {
         if (room == null) { return; }
         this.EnsureDir();
         long oldSnapRev = room.snapshotRev;
@@ -275,7 +268,9 @@ public class CollabRoomStore {
         // 先写盘并刷盘（snapshot + meta + versions），落盘成功后再压缩内存 opLog 与截断 WAL，防中途失败丢操作。
         CollabRoomStore.WriteAllTextAtomic(Path.Combine(this.dataDir, snapName), snap);
         this.WriteMetaWithSnapRev(room, snapName, nextSnapRev);
-        this.SaveRoomVersions(room);
+        if (saveVersions) {
+            this.SaveRoomVersions(room);
+        }
         if (room.driver != null) {
             room.cachedSnapshotData = snap;
             room.snapshotRev = nextSnapRev;
@@ -283,9 +278,9 @@ public class CollabRoomStore {
                 room.opLog.Clear();
                 room.clientRawOps.Clear();
             } else {
-                // 保留最近 16 条 op 作为滑窗，防止版本创建瞬间并发在途 op 因 opLog 被清空而遭误拒。
+                // 保留最近 16 条 op 作为滑窗，防止压缩边界并发在途 op 因 opLog 为空被误拒。
                 if (room.opLog.Count > 16) {
-                    List<CollabOp> tail = new List<CollabOp>();
+                    List<CollabOp> tail = new List<CollabOp>(16);
                     for (int i = room.opLog.Count - 16; i < room.opLog.Count; i = i + 1) {
                         tail.Add(room.opLog[i]);
                     }
@@ -298,7 +293,7 @@ public class CollabRoomStore {
         CollabRoomStore.WriteAllTextAtomic(this.WalPath(room.roomId), "");
         if (oldSnapRev != nextSnapRev) {
             string oldPath = this.VersionedSnapPath(room.roomId, oldSnapRev);
-            if (File.Exists(oldPath)) { try { File.Delete(oldPath); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ } }
+            if (File.Exists(oldPath)) { try { File.Delete(oldPath); } catch (Exception) { } }
         }
     }
 
@@ -322,39 +317,12 @@ public class CollabRoomStore {
         bool needFullCompact = (this.compactIntervalOps > 0 && room.opLog.Count >= this.compactIntervalOps)
             || (missingSnap && (room.cachedSnapshotData == null || room.cachedSnapshotData == ""));
         if (needFullCompact) {
-            long oldSnapRev = room.snapshotRev;
-            long nextSnapRev = room.driver != null ? room.serverRev : room.snapshotRev;
-            string snap = room.driver != null ? room.driver.ExportSnapshot() : (room.cachedSnapshotData == null ? "" : room.cachedSnapshotData);
-            if (snap == null) { snap = ""; }
-            string snapName = this.VersionedSnapFileName(room.roomId, nextSnapRev);
-            CollabRoomStore.WriteAllTextAtomic(Path.Combine(this.dataDir, snapName), snap);
-            this.WriteMetaWithSnapRev(room, snapName, nextSnapRev);
-            if (room.driver != null) {
-                room.cachedSnapshotData = snap;
-                room.snapshotRev = nextSnapRev;
-                // 保留最近 16 条 op 作为滑窗，避免刚好跨压缩边界的在途 op 因 opLog 为空被误拒。
-                if (room.opLog.Count > 16) {
-                    List<CollabOp> tail = new List<CollabOp>();
-                    for (int i = room.opLog.Count - 16; i < room.opLog.Count; i = i + 1) {
-                        tail.Add(room.opLog[i]);
-                    }
-                    room.opLog = tail;
-                }
-                long minKeepRev = room.opLog.Count > 0 ? room.opLog[0].serverRev : room.serverRev;
-                room.PruneClientRawOps(minKeepRev);
-            }
-            CollabRoomStore.WriteAllTextAtomic(walPath, "");
-            if (oldSnapRev != nextSnapRev) {
-                string oldPath = this.VersionedSnapPath(room.roomId, oldSnapRev);
-                if (File.Exists(oldPath)) { try { File.Delete(oldPath); } catch (Exception) { /* best-effort: ignore temp/backup cleanup failure */ } }
-            }
+            this.CompactRoomSnapshot(room, false, false);
         } else if (missingSnap) {
             string snapName = this.VersionedSnapFileName(room.roomId, room.snapshotRev);
             CollabRoomStore.WriteAllTextAtomic(Path.Combine(this.dataDir, snapName), room.cachedSnapshotData);
-            this.WriteMetaWithSnapFile(room, snapName);
+            this.WriteMetaWithSnapRev(room, snapName, room.snapshotRev);
         } else if (!File.Exists(this.MetaPath(room.roomId))) {
-            // WAL 已追加并 FlushToDisk，崩溃恢复可直接重放 WAL 还原 serverRev/opLog/lastAckedSeq/processedOpIds；
-            // 仅在元信息文件尚不存在时落盘一次，消除每条 op 的冗余原子写盘 + fsync。
             this.WriteMeta(room);
         }
     }
@@ -383,17 +351,19 @@ public class CollabRoomStore {
         CollabRoomStore.RecoverBackupIfNeeded(metaPath);
         string metaRaw = "";
         if (!CollabRoomStore.TryReadBounded(metaPath, MaxMetaBytes, out metaRaw)) { return null; }
-        JsonValue meta = CollabJsonUtil.SafeParse(metaRaw);
-        if (meta == null || !meta.IsObject()) { return null; }
+        JsonDoc metaDoc = null;
+        try { metaDoc = JsonDoc.Parse(metaRaw); } catch (Exception) { return null; }
+        if (metaDoc == null || metaDoc.root < 0 || metaDoc.KindAt(metaDoc.root) != 5) { return null; }
+        int mr = metaDoc.root;
 
-        string roomId = meta.Str("roomId", "");
+        string roomId = metaDoc.Str(mr, "roomId", "");
         if (roomId == "") { return null; }
-        string docId = meta.Str("docId", roomId);
-        CollabDocKind kind = CollabRoomStore.DocKindFromInt(meta.Int("docKind", 2));
-        long snapRev = meta.Long("snapshotRev", 0L);
-        long metaServerRev = meta.Long("serverRev", snapRev);
+        string docId = metaDoc.Str(mr, "docId", roomId);
+        CollabDocKind kind = CollabRoomStore.DocKindFromInt(metaDoc.Int(mr, "docKind", 2));
+        long snapRev = metaDoc.Long(mr, "snapshotRev", 0L);
+        long metaServerRev = metaDoc.Long(mr, "serverRev", snapRev);
 
-        string snapFile = meta.Str("snapshotFile", "");
+        string snapFile = metaDoc.Str(mr, "snapshotFile", "");
         string snapPath = "";
         if (snapFile != "" && snapFile.IndexOf("/") < 0 && snapFile.IndexOf("\\") < 0 && snapFile.IndexOf("..") < 0) {
             snapPath = Path.Combine(this.dataDir, snapFile);
@@ -405,7 +375,6 @@ public class CollabRoomStore {
         }
         bool snapExists = File.Exists(snapPath);
         if (snapRev > 0L && !snapExists) {
-            // fail-closed：快照版本 > 0 但快照文件丢失时拒绝静默加载空文档
             return null;
         }
         string snapData = "";
@@ -417,28 +386,30 @@ public class CollabRoomStore {
         room.snapshotRev = snapRev;
         room.serverRev = snapRev;
 
-        JsonValue ackArr = meta.Get("lastAckedSeq");
-        if (ackArr != null && ackArr.IsArray()) {
-            for (int ai = 0; ai < ackArr.Count(); ai = ai + 1) {
-                JsonValue item = ackArr.At(ai);
-                if (item == null || !item.IsObject()) { continue; }
-                string ck = item.Str("c", "");
-                long seqV = item.Long("s", 0L);
-                if (ck != "" && seqV > 0L) {
-                    room.lastAckedSeq[ck] = seqV;
+        int ackSlot = metaDoc.Get(mr, "lastAckedSeq");
+        if (ackSlot >= 0 && metaDoc.KindAt(ackSlot) == 4) {
+            int n = metaDoc.Count(ackSlot);
+            int c = metaDoc.FirstChild(ackSlot);
+            for (int ai = 0; ai < n && c >= 0; ai = ai + 1) {
+                if (metaDoc.KindAt(c) == 5) {
+                    string ck = metaDoc.Str(c, "c", "");
+                    long seqV = metaDoc.Long(c, "s", 0L);
+                    if (ck != "" && seqV > 0L) { room.lastAckedSeq[ck] = seqV; }
                 }
+                c = metaDoc.NextSibling(c);
             }
         }
-        JsonValue procArr = meta.Get("processedOpIds");
-        if (procArr != null && procArr.IsArray()) {
-            for (int pi = 0; pi < procArr.Count(); pi = pi + 1) {
-                JsonValue item = procArr.At(pi);
-                if (item == null || !item.IsObject()) { continue; }
-                string oid = item.Str("id", "");
-                long orev = item.Long("rev", 0L);
-                if (oid != "") {
-                    room.RecordProcessedOp(oid, orev);
+        int procSlot = metaDoc.Get(mr, "processedOpIds");
+        if (procSlot >= 0 && metaDoc.KindAt(procSlot) == 4) {
+            int n = metaDoc.Count(procSlot);
+            int c = metaDoc.FirstChild(procSlot);
+            for (int pi = 0; pi < n && c >= 0; pi = pi + 1) {
+                if (metaDoc.KindAt(c) == 5) {
+                    string oid = metaDoc.Str(c, "id", "");
+                    long orev = metaDoc.Long(c, "rev", 0L);
+                    if (oid != "") { room.RecordProcessedOp(oid, orev); }
                 }
+                c = metaDoc.NextSibling(c);
             }
         }
 
@@ -482,19 +453,33 @@ public class CollabRoomStore {
         CollabRoomStore.RecoverBackupIfNeeded(verPath);
         string verRaw = "";
         if (CollabRoomStore.TryReadBounded(verPath, MaxVersionsBytes, out verRaw)) {
-            JsonValue verObj = CollabJsonUtil.SafeParse(verRaw);
-            if (verObj != null && verObj.IsObject()) {
-                int nSeq = verObj.Int("nextVersionSeq", 1);
+            JsonDoc verDoc = null;
+            try { verDoc = JsonDoc.Parse(verRaw); } catch (Exception) { verDoc = null; }
+            if (verDoc != null && verDoc.root >= 0 && verDoc.KindAt(verDoc.root) == 5) {
+                int vr = verDoc.root;
+                int nSeq = verDoc.Int(vr, "nextVersionSeq", 1);
                 if (nSeq > room.nextVersionSeq) { room.nextVersionSeq = nSeq; }
-                JsonValue vArr = verObj.Get("versions");
-                if (vArr != null && vArr.IsArray()) {
-                    for (int vi = 0; vi < vArr.Count(); vi = vi + 1) {
-                        JsonValue item = vArr.At(vi);
-                        if (item == null || !item.IsObject()) { continue; }
-                        CollabVersionMeta vm = CollabVersionMeta.FromJsonValue(item.Get("meta"));
-                        if (vm == null) { continue; }
-                        string vSnap = item.Str("snapshotData", "");
-                        room.versionHistory.Add(new CollabVersionSnapshot(vm, vSnap));
+                int vArr = verDoc.Get(vr, "versions");
+                if (vArr >= 0 && verDoc.KindAt(vArr) == 4) {
+                    int n = verDoc.Count(vArr);
+                    int c = verDoc.FirstChild(vArr);
+                    for (int vi = 0; vi < n && c >= 0; vi = vi + 1) {
+                        if (verDoc.KindAt(c) == 5) {
+                            int ms = verDoc.Get(c, "meta");
+                            if (ms >= 0 && verDoc.KindAt(ms) == 5) {
+                                CollabVersionMeta vm = new CollabVersionMeta(
+                                    verDoc.Str(ms, "versionId", ""),
+                                    verDoc.Long(ms, "rev", 0L),
+                                    verDoc.Str(ms, "label", ""),
+                                    verDoc.Str(ms, "authorId", ""),
+                                    verDoc.Str(ms, "authorName", ""),
+                                    verDoc.Long(ms, "createdAtMs", 0L)
+                                );
+                                string vSnap = verDoc.Str(c, "snapshotData", "");
+                                room.versionHistory.Add(new CollabVersionSnapshot(vm, vSnap));
+                            }
+                        }
+                        c = verDoc.NextSibling(c);
                     }
                 }
             }
@@ -505,7 +490,6 @@ public class CollabRoomStore {
     public List<CollabServerRoom> LoadAllRooms() {
         List<CollabServerRoom> list = new List<CollabServerRoom>();
         this.EnsureDir();
-        // 先恢复因崩溃遗留的 *.meta.json.bak
         List<string> bakFiles = Directory.GetFiles(this.dataDir, "*.meta.json.bak");
         for (int i = 0; i < bakFiles.Count; i = i + 1) {
             string bf = bakFiles[i];
@@ -520,7 +504,7 @@ public class CollabRoomStore {
                 if (r != null) {
                     list.Add(r);
                 }
-            } catch (Exception) { /* best-effort: ignore optional file/probe read failure */ }
+            } catch (Exception) { }
         }
         return list;
     }

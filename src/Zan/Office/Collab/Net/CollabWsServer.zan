@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Threading;
-using Zan.Json;
 using Zan.Net.Sockets;
 using Zan.Net.WebSocket;
 using Zan.Net.WebSocket.Secure;
+using Zan.Security.Cryptography;
 using Zan.Office.Collab;
 
 namespace Zan.Office.Collab.Net;
@@ -92,17 +91,10 @@ public partial class CollabWsServer : IDisposable {
         finally { this.stateLock.ReleaseMutex(); }
     }
 
-    // 常量时间令牌比对，防止共享密钥时序侧信道泄露。
+    // 常量时间令牌比对，直接委托 Zan.Security.Cryptography.Jwt.FixedEquals。
     public static bool ConstantTimeEquals(string a, string b) {
         if (a == null || b == null) { return false; }
-        int diff = a.Length ^ b.Length;
-        int maxLen = a.Length > b.Length ? a.Length : b.Length;
-        for (int i = 0; i < maxLen; i = i + 1) {
-            int ca = i < a.Length ? (a[i] & 255) : 0;
-            int cb = i < b.Length ? (b[i] & 255) : 0;
-            diff = diff | (ca ^ cb);
-        }
-        return diff == 0;
+        return Jwt.FixedEquals(a, a.Length, b, b.Length);
     }
 
     // 在房间锁内按 serverRev 顺序逐条入队，避免先缓存整批收件人的编码副本。
@@ -164,29 +156,7 @@ public partial class CollabWsServer : IDisposable {
             if (b.conn != null && toClose != null) {
                 toClose.Add(b.conn);
             }
-            if (b.clientId != "") {
-                CollabClientConn cur = null;
-                if (this.clientConns.TryGetValue(b.clientId, out cur) && cur != null && cur.SameHandle(b.conn)) {
-                    this.clientConns.Remove(b.clientId);
-                    for (int ri = 0; ri < b.roomIds.Count; ri = ri + 1) {
-                        CollabServerRoom room = null;
-                        if (this.rooms.TryGetValue(b.roomIds[ri], out room) && room != null) {
-                            List<CollabDispatchItem> leaveItems = room.RemoveMember(b.clientId);
-                            if (leaveItems != null) {
-                                for (int li = 0; li < leaveItems.Count; li = li + 1) {
-                                    CollabDispatchItem item = leaveItems[li];
-                                    if (item == null || item.envelope == null) { continue; }
-                                    CollabClientConn dstConn = null;
-                                    if (this.clientConns.TryGetValue(item.targetClientId, out dstConn)
-                                        && dstConn != null && dstConn.IsConnected()) {
-                                        this.EnqueueLocked(dstConn, item.envelope.EncodeJson(), drainTargets, toClose);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            this.DetachBindingRoomsLocked(b, b.conn != null ? b.conn.wsConn : null, b.conn != null ? b.conn.wssConn : null, true, drainTargets, toClose);
         }
         return evicted;
     }
@@ -423,8 +393,13 @@ public partial class CollabWsServer : IDisposable {
     }
 
     CollabConnBinding RemoveBindingLocked(CollabClientConn conn) {
+        if (conn == null) { return null; }
+        return this.RemoveRawBindingLocked(conn.wsConn, conn.wssConn);
+    }
+
+    CollabConnBinding RemoveRawBindingLocked(WebSocketConnection wsConn, WssConnection wssConn) {
         for (int i = 0; i < this.connBindings.Count; i = i + 1) {
-            if (this.connBindings[i].conn != null && this.connBindings[i].conn.SameHandle(conn)) {
+            if (this.connBindings[i].conn != null && this.connBindings[i].conn.SameAs(wsConn, wssConn)) {
                 CollabConnBinding b = this.connBindings[i];
                 this.connBindings.RemoveAt(i);
                 return b;
@@ -433,26 +408,32 @@ public partial class CollabWsServer : IDisposable {
         return null;
     }
 
-    CollabConnBinding RemoveWsBindingLocked(WebSocketConnection wsConn) {
-        for (int i = 0; i < this.connBindings.Count; i = i + 1) {
-            if (this.connBindings[i].conn != null && this.connBindings[i].conn.SameAs(wsConn, null)) {
-                CollabConnBinding b = this.connBindings[i];
-                this.connBindings.RemoveAt(i);
-                return b;
+    private void DetachBindingRoomsLocked(CollabConnBinding binding, WebSocketConnection wsConn, WssConnection wssConn,
+        bool requireActiveHandle, List<CollabClientConn> drainTargets, List<CollabClientConn> overflowEvict) {
+        if (binding == null || binding.clientId == "") { return; }
+        CollabClientConn cur = null;
+        bool hasCur = this.clientConns.TryGetValue(binding.clientId, out cur) && cur != null;
+        if (requireActiveHandle && !hasCur) { return; }
+        bool isCurrentConn = !hasCur || cur.SameAs(wsConn, wssConn);
+        if (hasCur && isCurrentConn) {
+            this.clientConns.Remove(binding.clientId);
+        }
+        if (!isCurrentConn) { return; }
+        for (int ri = 0; ri < binding.roomIds.Count; ri = ri + 1) {
+            CollabServerRoom room = null;
+            if (this.rooms.TryGetValue(binding.roomIds[ri], out room) && room != null) {
+                List<CollabDispatchItem> dispatches = room.RemoveMember(binding.clientId);
+                if (dispatches == null) { continue; }
+                for (int di = 0; di < dispatches.Count; di = di + 1) {
+                    CollabDispatchItem item = dispatches[di];
+                    if (item == null || item.envelope == null) { continue; }
+                    CollabClientConn dstConn = null;
+                    if (this.clientConns.TryGetValue(item.targetClientId, out dstConn) && dstConn != null && dstConn.IsConnected()) {
+                        this.EnqueueLocked(dstConn, item.envelope.EncodeJson(), drainTargets, overflowEvict);
+                    }
+                }
             }
         }
-        return null;
-    }
-
-    CollabConnBinding RemoveWssBindingLocked(WssConnection wssConn) {
-        for (int i = 0; i < this.connBindings.Count; i = i + 1) {
-            if (this.connBindings[i].conn != null && this.connBindings[i].conn.SameAs(null, wssConn)) {
-                CollabConnBinding b = this.connBindings[i];
-                this.connBindings.RemoveAt(i);
-                return b;
-            }
-        }
-        return null;
     }
 
     static string BuildRejectJson(string roomId, string docId, string ackOpId, string reason) {
@@ -524,33 +505,8 @@ public partial class CollabWsServer : IDisposable {
 
         this.stateLock.WaitOne();
         try {
-            CollabConnBinding binding = wsConn != null
-                ? this.RemoveWsBindingLocked(wsConn)
-                : this.RemoveWssBindingLocked(wssConn);
-            if (binding != null && binding.clientId != "") {
-                CollabClientConn cur = null;
-                bool hasCur = this.clientConns.TryGetValue(binding.clientId, out cur) && cur != null;
-                bool isCurrentConn = !hasCur || cur.SameAs(wsConn, wssConn);
-                if (hasCur && isCurrentConn) {
-                    this.clientConns.Remove(binding.clientId);
-                }
-                // 仅当关闭的是当前活跃连接时才移除房间成员，避免旧连接延迟断开误踢同 clientId 的新重连会话。
-                if (isCurrentConn) {
-                    for (int ri = 0; ri < binding.roomIds.Count; ri = ri + 1) {
-                        CollabServerRoom room = null;
-                        if (this.rooms.TryGetValue(binding.roomIds[ri], out room) && room != null) {
-                            List<CollabDispatchItem> dispatches = room.RemoveMember(binding.clientId);
-                            for (int di = 0; di < dispatches.Count; di = di + 1) {
-                                CollabDispatchItem item = dispatches[di];
-                                CollabClientConn dstConn = null;
-                                if (this.clientConns.TryGetValue(item.targetClientId, out dstConn) && dstConn != null && dstConn.IsConnected()) {
-                                    this.EnqueueLocked(dstConn, item.envelope.EncodeJson(), drainTargets, overflowEvict);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            CollabConnBinding binding = this.RemoveRawBindingLocked(wsConn, wssConn);
+            this.DetachBindingRoomsLocked(binding, wsConn, wssConn, false, drainTargets, overflowEvict);
         } catch (Exception) {
             // best-effort: fall back on malformed optional input
         } finally {
