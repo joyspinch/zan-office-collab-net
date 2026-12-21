@@ -30,7 +30,9 @@ public static class CollabJwt {
 
     public static string SignHs256(string payloadJson, string secret) {
         if (secret == null || secret == "") { return ""; }
-        return Jwt.CreateHs256(payloadJson == null ? "{}" : payloadJson, secret);
+        string raw = (payloadJson == null || payloadJson.Trim() == "") ? "{}" : payloadJson;
+        if (raw != "{}" && !CollabJsonUtil.IsJsonObject(raw)) { return ""; }
+        return Jwt.CreateHs256(raw, secret);
     }
 
     public static string SignHs256<T>(T claims, string secret) {
