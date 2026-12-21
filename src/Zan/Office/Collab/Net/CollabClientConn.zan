@@ -1,0 +1,181 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Threading;
+using Zan.Json;
+using Zan.Net.Sockets;
+using Zan.Net.WebSocket;
+using Zan.Net.WebSocket.Secure;
+using Zan.Office.Collab;
+
+namespace Zan.Office.Collab.Net;
+
+public class CollabClientConn {
+    public static readonly int MaxOutboundQueue = 1024;
+
+    public WebSocketConnection wsConn;
+    public WssConnection wssConn;
+    private Mutex sendLock;
+    private Queue<string> sendQueue;
+    private long queuedBytes;
+    private bool stopped;
+    private bool aborted;
+    public long maxOutboundBytes = 33554432L;
+    private bool sendDraining;
+    private long drainTask;
+    private long closeTask;
+
+    public CollabClientConn(WebSocketConnection wsConn, WssConnection wssConn) {
+        this.wsConn = wsConn;
+        this.wssConn = wssConn;
+        this.sendLock = new Mutex();
+        this.sendQueue = new Queue<string>();
+        this.sendDraining = false;
+        this.drainTask = 0;
+        this.closeTask = 0;
+    }
+
+    internal void TrackDrainTask(long handle) {
+        this.drainTask = handle;
+    }
+
+    public bool IsConnected() {
+        this.sendLock.WaitOne();
+        try { return !this.stopped && this.TransportConnected(); }
+        finally { this.sendLock.ReleaseMutex(); }
+    }
+
+    public long QueuedBytes() {
+        this.sendLock.WaitOne();
+        try { return this.queuedBytes; }
+        finally { this.sendLock.ReleaseMutex(); }
+    }
+
+    private bool TransportConnected() {
+        if (this.wsConn != null) { return this.wsConn.connected; }
+        if (this.wssConn != null) { return this.wssConn.connected; }
+        return false;
+    }
+
+    public bool SameAs(WebSocketConnection ws, WssConnection wss) {
+        if (ws != null && this.wsConn == ws) { return true; }
+        if (wss != null && this.wssConn == wss) { return true; }
+        return false;
+    }
+
+    public bool SameHandle(CollabClientConn other) {
+        if (other == null) { return false; }
+        if (this.wsConn != null && other.wsConn == this.wsConn) { return true; }
+        if (this.wssConn != null && other.wssConn == this.wssConn) { return true; }
+        return false;
+    }
+
+    private async int RawSendAsync(string text) {
+        if (this.wsConn != null) { return await this.wsConn.SendAsync(text); }
+        if (this.wssConn != null) { return await this.wssConn.SendAsync(text); }
+        return -1;
+    }
+
+    private void StopLocked(bool abort) {
+        this.stopped = true;
+        if (abort) { this.aborted = true; }
+        this.sendQueue.Clear();
+        this.queuedBytes = 0L;
+        this.sendDraining = false;
+    }
+
+    // 仅首次入队的调用方负责在释放房间锁后启动写泵。溢出时立即封闭该连接，锁外再中止网络读写。
+    public bool EnqueueOutbound(string text, out bool overflow) {
+        overflow = false;
+        if (text == null) { return false; }
+        this.sendLock.WaitOne();
+        try {
+            if (this.stopped || !this.TransportConnected()) { return false; }
+            // 空队列允许单个大快照通过。已交给写泵的帧最多一条。
+            if (this.sendQueue.Count() >= CollabClientConn.MaxOutboundQueue
+                || (!this.sendQueue.IsEmpty() && this.queuedBytes + text.Length > this.maxOutboundBytes)) {
+                this.StopLocked(true);
+                overflow = true;
+                return false;
+            }
+            this.sendQueue.Enqueue(text);
+            this.queuedBytes = this.queuedBytes + text.Length;
+            if (this.sendDraining) { return false; }
+            this.sendDraining = true;
+            return true;
+        } finally {
+            this.sendLock.ReleaseMutex();
+        }
+    }
+
+    public async int DrainOutboundAsync() {
+        int lastRes = 0;
+        while (true) {
+            string next = null;
+            this.sendLock.WaitOne();
+            try {
+                if (this.stopped || !this.TransportConnected()) {
+                    this.StopLocked(false);
+                    return -1;
+                }
+                if (this.sendQueue.IsEmpty()) {
+                    this.sendDraining = false;
+                    return lastRes;
+                }
+                next = this.sendQueue.Dequeue();
+                this.queuedBytes = this.queuedBytes - next.Length;
+            } finally {
+                this.sendLock.ReleaseMutex();
+            }
+            try {
+                lastRes = await this.RawSendAsync(next);
+            } catch (Exception) {
+                lastRes = -1;
+            }
+            // TCP 可能只写出了帧的一部分，此时继续写下一帧会破坏消息边界。
+            if (lastRes != next.Length + WsFrame.HeaderLen(next.Length)) {
+                this.sendLock.WaitOne();
+                this.StopLocked(true);
+                this.sendLock.ReleaseMutex();
+                this.CloseNowAsync();
+                return -1;
+            }
+        }
+    }
+
+    // 非阻塞并发启动单连接写泵，避免广播循环中慢连接队头阻塞其余健康客户端。
+    public async void StartDrainOutboundAsync() {
+        try {
+            int ignored = await this.DrainOutboundAsync();
+        } catch (Exception) { /* best-effort: ignore non-fatal fallback/cleanup failure */ }
+    }
+
+    public async int SendAsync(string text) {
+        bool overflow = false;
+        bool needDrain = this.EnqueueOutbound(text, out overflow);
+        if (overflow) {
+            this.CloseNowAsync();
+            return -1;
+        }
+        if (needDrain) { return await this.DrainOutboundAsync(); }
+        return this.IsConnected() ? 0 : -1;
+    }
+
+    public void CloseNowAsync() {
+        this.sendLock.WaitOne();
+        this.StopLocked(false);
+        bool abort = this.aborted;
+        this.sendLock.ReleaseMutex();
+        if (abort) {
+            if (this.wsConn != null) { this.wsConn.Abort(); }
+            if (this.wssConn != null) { this.wssConn.Abort(); }
+            return;
+        }
+        if (this.wsConn != null) {
+            try { this.closeTask = Task.Spawn(this.wsConn.CloseAsync()); } catch (Exception) { /* best-effort: preserve original error over resource close/dispose failure */ }
+        }
+        if (this.wssConn != null) {
+            try { this.closeTask = Task.Spawn(this.wssConn.CloseAsync()); } catch (Exception) { /* best-effort: ignore non-fatal transport send/flush failure */ }
+        }
+    }
+}

@@ -1,0 +1,480 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Threading;
+using Zan.Json;
+using Zan.Net.Sockets;
+using Zan.Net.WebSocket;
+using Zan.Net.WebSocket.Secure;
+using Zan.Office.Collab;
+
+namespace Zan.Office.Collab.Net;
+
+public partial class CollabWsServer {
+    // 顶层 JSON 轻量预扫描（仅扫描 depth==1 的键，正确跳过字符串字面量与转义，防止伪造字符串绕过未鉴权大包闸门）。
+    private static bool TryScanTopLevelJsonHeader(string raw, int maxScan,
+        out int outKind, out string outRoomId, out string outSenderCid, out string outPermJson) {
+        outKind = 0 - 1;
+        outRoomId = "";
+        outSenderCid = "";
+        outPermJson = "";
+        if (raw == null || raw.Length == 0) { return false; }
+        byte[] b = Encoding.GetBytes(raw.Length > maxScan ? raw.Substring(0, maxScan) : raw);
+        int n = b.Length;
+        int i = 0;
+        while (i < n && (b[i] == 32 || b[i] == 9 || b[i] == 10 || b[i] == 13)) { i = i + 1; }
+        if (i >= n || b[i] != 123) { return false; } // '{'
+        i = i + 1;
+        int depth = 1;
+        while (i < n && depth == 1) {
+            while (i < n && (b[i] == 32 || b[i] == 9 || b[i] == 10 || b[i] == 13 || b[i] == 44)) { i = i + 1; }
+            if (i >= n || b[i] == 125) { break; }
+            if (b[i] != 34) { return false; } // expected '"' key
+            int ks = i + 1;
+            i = i + 1;
+            while (i < n) {
+                if (b[i] == 92) { i = i + 2; continue; }
+                if (b[i] == 34) { break; }
+                i = i + 1;
+            }
+            if (i >= n) { break; }
+            string key = b.ToStr(ks, i - ks);
+            i = i + 1;
+            while (i < n && (b[i] == 32 || b[i] == 9 || b[i] == 10 || b[i] == 13)) { i = i + 1; }
+            if (i >= n || b[i] != 58) { return false; } // ':'
+            i = i + 1;
+            while (i < n && (b[i] == 32 || b[i] == 9 || b[i] == 10 || b[i] == 13)) { i = i + 1; }
+            if (i >= n) { break; }
+            if (key == "snapshotData") {
+                // 不扫描超大 snapshotData 内容；若仍缺 permJson，调用方可回退检查尾部小窗。
+                break;
+            }
+            if (b[i] == 34) {
+                int vs = i;
+                i = i + 1;
+                while (i < n) {
+                    if (b[i] == 92) { i = i + 2; continue; }
+                    if (b[i] == 34) { break; }
+                    i = i + 1;
+                }
+                if (i >= n) { break; }
+                int ve = i + 1;
+                i = ve;
+                if (key == "roomId" || key == "senderClientId" || key == "permJson") {
+                    string quoted = b.ToStr(vs, ve - vs);
+                    JsonValue jv = CollabJsonUtil.SafeParse("{\"v\":" + quoted + "}");
+                    string sVal = (jv != null && jv.IsObject()) ? jv.Str("v", "") : "";
+                    if (key == "roomId") { outRoomId = sVal; }
+                    else if (key == "senderClientId") { outSenderCid = sVal; }
+                    else { outPermJson = sVal; }
+                }
+            } else if (b[i] == 123 || b[i] == 91) {
+                int sub = 1;
+                i = i + 1;
+                while (i < n && sub > 0) {
+                    if (b[i] == 34) {
+                        i = i + 1;
+                        while (i < n) {
+                            if (b[i] == 92) { i = i + 2; continue; }
+                            if (b[i] == 34) { break; }
+                            i = i + 1;
+                        }
+                    } else if (b[i] == 123 || b[i] == 91) { sub = sub + 1; }
+                    else if (b[i] == 125 || b[i] == 93) { sub = sub - 1; }
+                    i = i + 1;
+                }
+            } else {
+                int vs = i;
+                while (i < n && b[i] != 44 && b[i] != 125 && b[i] != 32 && b[i] != 9 && b[i] != 10 && b[i] != 13) {
+                    i = i + 1;
+                }
+                if (key == "kind" && i > vs) {
+                    int val = 0;
+                    bool allDigits = true;
+                    for (int di = vs; di < i; di = di + 1) {
+                        if (b[di] >= 48 && b[di] <= 57) {
+                            val = val * 10 + (int)(b[di] - 48);
+                        } else {
+                            allDigits = false;
+                            break;
+                        }
+                    }
+                    if (allDigits) { outKind = val; }
+                }
+            }
+        }
+        return outKind >= 0;
+    }
+
+    private static string ExtractTailPermJson(string rawMsg) {
+        if (rawMsg == null || rawMsg.Length <= 8192) { return ""; }
+        int tailStart = rawMsg.Length - 8192;
+        int searchEnd = rawMsg.Length;
+        for (int attempt = 0; attempt < 4 && searchEnd > tailStart; attempt = attempt + 1) {
+            string window = rawMsg.Substring(tailStart, searchEnd - tailStart);
+            int relIdx = window.LastIndexOf("\"permJson\"");
+            if (relIdx < 0) { break; }
+            int pIdx = tailStart + relIdx;
+            string tailObj = "{" + rawMsg.Substring(pIdx);
+            JsonValue tj = CollabJsonUtil.SafeParse(tailObj);
+            if (tj != null && tj.IsObject() && tj.Get("permJson") != null) {
+                return tj.Str("permJson", "");
+            }
+            searchEnd = pIdx;
+        }
+        return "";
+    }
+
+    private bool CheckPreAuthTokenLocked(string permJson) {
+        bool needAuth = this.authTokenDirectory.Count > 0 || this.requireAuthoritativeAuth
+            || this.authToken != "" || this.jwtSecret != "";
+        if (!needAuth) { return true; }
+        CollabUserCtx jctx = CollabUserCtx.DecodeJson(permJson);
+        string tok = jctx != null ? jctx.authToken : "";
+        if (this.jwtSecret != "" && tok != "" && tok.IndexOf(".") >= 0) {
+            CollabUserCtx jwtCtx = CollabJwt.VerifyToUserCtx(tok, this.jwtSecret, "", 0L);
+            if (jwtCtx != null) { return true; }
+        }
+        if (this.authTokenDirectory.Count > 0 || this.requireAuthoritativeAuth) {
+            CollabUserCtx dirCtx = null;
+            return tok != "" && this.authTokenDirectory.TryGetValue(tok, out dirCtx) && dirCtx != null;
+        }
+        if (this.authToken != "") {
+            return jctx != null && CollabWsServer.ConstantTimeEquals(jctx.authToken, this.authToken);
+        }
+        return false;
+    }
+
+    private async bool RejectPreAuthLargePacketAsync(CollabClientConn conn, string rawMsg) {
+        int preKind = 0 - 1;
+        string preRoom = "";
+        string preCid = "";
+        string prePerm = "";
+        bool hdrOk = CollabWsServer.TryScanTopLevelJsonHeader(rawMsg, 8192, out preKind, out preRoom, out preCid, out prePerm);
+        if (hdrOk && preKind == 1 && prePerm == "" && rawMsg.Length > 8192) {
+            prePerm = CollabWsServer.ExtractTailPermJson(rawMsg);
+        }
+        bool preAuthOk = false;
+        if (hdrOk && preKind == 1 && preRoom != "" && preCid != "" && rawMsg.Length <= 34603008) {
+            this.stateLock.WaitOne();
+            try {
+                preAuthOk = this.CheckPreAuthTokenLocked(prePerm);
+            } finally {
+                this.stateLock.ReleaseMutex();
+            }
+        }
+        if (preAuthOk) { return false; }
+        if (conn.IsConnected()) {
+            try {
+                await conn.SendAsync(CollabWsServer.BuildRejectJson("", "", "", "未绑定连接首包体积超过上限或未通过预鉴权"));
+            } catch (Exception) { /* best-effort */ }
+        }
+        return true;
+    }
+
+    private async void ReplyPingEnvelopeAsync(CollabClientConn conn, CollabEnvelope env) {
+        CollabEnvelope pong = null;
+        this.stateLock.WaitOne();
+        try {
+            CollabConnBinding pb = this.FindBindingLocked(conn);
+            if (pb != null) {
+                pb.Touch(Environment.TickCount64);
+                string rid = env.roomId;
+                if (rid == "" && pb.roomIds.Count == 1) { rid = pb.roomIds[0]; }
+                CollabServerRoom boundRoom = null;
+                if (rid != "" && pb.roomIds.Contains(rid) && this.rooms.TryGetValue(rid, out boundRoom)
+                    && boundRoom != null && (env.docId == "" || env.docId == boundRoom.docId)) {
+                    pong = boundRoom.BuildPong(pb.clientId);
+                }
+            }
+        } finally {
+            this.stateLock.ReleaseMutex();
+        }
+        if (conn.IsConnected()) {
+            if (pong == null) {
+                pong = new CollabEnvelope();
+                pong.kind = CollabMsgKind.Pong;
+                pong.senderClientId = "server";
+            }
+            try { await conn.SendAsync(pong.EncodeJson()); } catch (Exception) { /* best-effort */ }
+        }
+    }
+
+    private bool CheckBindingAndRateLocked(CollabClientConn conn, CollabEnvelope env, string senderCid,
+        long nowMs, List<CollabClientConn> drainTargets, List<CollabClientConn> evictedConns) {
+        CollabConnBinding binding = this.FindBindingLocked(conn);
+        if (binding != null && binding.clientId != "") {
+            binding.Touch(nowMs);
+            if (senderCid != binding.clientId) {
+                if (conn.IsConnected()) {
+                    this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "连接身份不匹配，禁止伪造 senderClientId"), drainTargets, evictedConns);
+                }
+                return false;
+            }
+            if (env.kind != CollabMsgKind.Leave) {
+                double cost = env.kind == CollabMsgKind.Presence
+                    ? 0.5
+                    : ((env.ops != null && env.ops.Count > 1) ? (double)env.ops.Count : 1.0);
+                if (!binding.TryConsumeRateToken(nowMs, this.rateLimitBurst, this.rateLimitPerSec, cost)) {
+                    if (conn.IsConnected()) {
+                        this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "请求频率超限，请稍后重试"), drainTargets, evictedConns);
+                    }
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (env.kind != CollabMsgKind.JoinReq) {
+            if (conn.IsConnected()) {
+                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "请先发送 JoinReq 完成身份绑定"), drainTargets, evictedConns);
+            }
+            return false;
+        }
+        if (this.connBindings.Count >= CollabWsServer.MaxActiveBindings) {
+            if (conn.IsConnected()) {
+                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "服务端在线连接数已达上限"), drainTargets, evictedConns);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private bool AuthenticateJoinLocked(CollabClientConn conn, CollabEnvelope env, string senderCid,
+        List<CollabClientConn> drainTargets, List<CollabClientConn> evictedConns,
+        out CollabUserCtx authoritativeJoinCtx, out string incomingJoinUid) {
+        authoritativeJoinCtx = null;
+        incomingJoinUid = "";
+        if (env.kind != CollabMsgKind.JoinReq) { return true; }
+        CollabUserCtx jctx = CollabUserCtx.DecodeJson(env.permJson);
+        if (jctx != null && jctx.userId != null) { incomingJoinUid = jctx.userId; }
+        bool jwtAuthed = false;
+        if (this.jwtSecret != "") {
+            string jtok = jctx != null ? jctx.authToken : "";
+            if (jtok != "" && jtok.IndexOf(".") >= 0) {
+                CollabUserCtx jwtCtx = CollabJwt.VerifyToUserCtx(jtok, this.jwtSecret, env.roomId, 0L);
+                if (jwtCtx != null) {
+                    authoritativeJoinCtx = jwtCtx;
+                    if (authoritativeJoinCtx.userId != null && authoritativeJoinCtx.userId != "") {
+                        incomingJoinUid = authoritativeJoinCtx.userId;
+                    }
+                    jwtAuthed = true;
+                }
+            }
+        }
+        if (!jwtAuthed && (this.authTokenDirectory.Count > 0 || this.requireAuthoritativeAuth || this.jwtSecret != "")) {
+            string tok = jctx != null ? jctx.authToken : "";
+            CollabUserCtx dirCtx = null;
+            if (tok == "" || !this.authTokenDirectory.TryGetValue(tok, out dirCtx) || dirCtx == null) {
+                if (conn.IsConnected()) {
+                    this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "服务端权威令牌或 JWT 无效/已过期"), drainTargets, evictedConns);
+                }
+                return false;
+            }
+            authoritativeJoinCtx = dirCtx.Clone();
+            authoritativeJoinCtx.authToken = "";
+            if (authoritativeJoinCtx.userId != null && authoritativeJoinCtx.userId != "") {
+                incomingJoinUid = authoritativeJoinCtx.userId;
+            }
+        } else if (!jwtAuthed && this.authToken != "") {
+            if (jctx == null || !CollabWsServer.ConstantTimeEquals(jctx.authToken, this.authToken)) {
+                if (conn.IsConnected()) {
+                    this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "服务端认证令牌无效或缺失"), drainTargets, evictedConns);
+                }
+                return false;
+            }
+        }
+        CollabClientConn existingConn = null;
+        if (this.clientConns.TryGetValue(senderCid, out existingConn)
+            && existingConn != null && !existingConn.SameHandle(conn) && existingConn.IsConnected()) {
+            CollabConnBinding oldBind = this.FindBindingLocked(existingConn);
+            string oldUid = (oldBind != null && oldBind.userId != null) ? oldBind.userId : "";
+            if (!(oldUid == "" || incomingJoinUid == "" || oldUid == incomingJoinUid)) {
+                if (conn.IsConnected()) {
+                    this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "客户端标识已在线连接，拒绝重复绑定"), drainTargets, evictedConns);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private CollabServerRoom ResolveOrCreateRoomLocked(CollabClientConn conn, CollabEnvelope env,
+        CollabUserCtx authoritativeJoinCtx, List<CollabClientConn> drainTargets,
+        List<CollabClientConn> evictedConns, out bool createdNewRoom) {
+        createdNewRoom = false;
+        CollabServerRoom room = null;
+        if (this.rooms.TryGetValue(env.roomId, out room) && room != null) { return room; }
+        if (env.kind != CollabMsgKind.JoinReq) {
+            if (conn.IsConnected()) {
+                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "目标协同房间不存在"), drainTargets, evictedConns);
+            }
+            return null;
+        }
+        CollabUserCtx createCtx = authoritativeJoinCtx != null ? authoritativeJoinCtx : CollabUserCtx.DecodeJson(env.permJson);
+        if (createCtx == null || !CollabPermissionEngine.HasBit(createCtx.baseBits, CollabPermBits.Edit)) {
+            if (conn.IsConnected()) {
+                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "无权创建协同房间"), drainTargets, evictedConns);
+            }
+            return null;
+        }
+        if (this.rooms.Count >= 256) {
+            if (conn.IsConnected()) {
+                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "协同房间数量已达上限"), drainTargets, evictedConns);
+            }
+            return null;
+        }
+        if (env.snapshotData != null && env.snapshotData.Length > 33554432) {
+            if (conn.IsConnected()) {
+                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "初始化快照体积超过 32MB 上限"), drainTargets, evictedConns);
+            }
+            return null;
+        }
+        CollabDocKind dk = env.presence != null ? env.presence.docKind : CollabDocKind.Bitable;
+        ICollabDocDriver drv = CollabRoomStore.CreateDriverFromSnapshot(dk, env.snapshotData);
+        room = new CollabServerRoom(env.roomId, env.docId != "" ? env.docId : env.roomId, drv);
+        this.SyncAuthPolicyToRoomLocked(room);
+        createdNewRoom = true;
+        return room;
+    }
+
+    private void ApplyRoomEnvelopeLocked(CollabClientConn conn, CollabServerRoom room, bool createdNewRoom,
+        CollabEnvelope env, string senderCid, CollabUserCtx authoritativeJoinCtx, string incomingJoinUid,
+        List<CollabClientConn> drainTargets, List<CollabClientConn> evictedConns) {
+        int prevLogCount = room.opLog.Count;
+        long prevServerRev = room.serverRev;
+        int prevNextVerSeq = room.nextVersionSeq;
+        List<CollabDispatchItem> dispatches = room.ProcessEnvelope(senderCid, authoritativeJoinCtx, env);
+
+        if (env.kind == CollabMsgKind.JoinReq) {
+            bool joinAcked = false;
+            for (int di = 0; di < dispatches.Count; di = di + 1) {
+                if (dispatches[di] != null && dispatches[di].envelope != null
+                    && dispatches[di].envelope.kind == CollabMsgKind.JoinAck) {
+                    joinAcked = true;
+                    break;
+                }
+            }
+            if (joinAcked) {
+                if (createdNewRoom) {
+                    this.rooms[env.roomId] = room;
+                    if (this.store != null) {
+                        try { this.store.SaveRoomSnapshot(room); } catch (Exception) { /* best-effort */ }
+                    }
+                }
+                CollabClientConn prevConn = null;
+                if (this.clientConns.TryGetValue(senderCid, out prevConn)
+                    && prevConn != null && !prevConn.SameHandle(conn)) {
+                    this.RemoveBindingLocked(prevConn);
+                    if (prevConn.IsConnected()) { evictedConns.Add(prevConn); }
+                }
+                CollabConnBinding bound = this.FindOrAddBindingLocked(conn, senderCid);
+                if (incomingJoinUid != "") { bound.userId = incomingJoinUid; }
+                bound.AddRoom(env.roomId);
+                this.clientConns[senderCid] = bound.conn;
+            }
+        } else if (env.kind == CollabMsgKind.OpSubmit && this.store != null && room.serverRev > prevServerRev) {
+            List<CollabOp> committed = new List<CollabOp>();
+            int startIdx = prevLogCount > room.opLog.Count ? 0 : prevLogCount;
+            for (int oi = startIdx; oi < room.opLog.Count; oi = oi + 1) {
+                if (room.opLog[oi].serverRev > prevServerRev) { committed.Add(room.opLog[oi]); }
+            }
+            try {
+                if (committed.Count > 0) { this.store.AppendCommittedOps(room, committed); }
+                else { this.store.WriteMeta(room); }
+            } catch (Exception) { /* best-effort */ }
+        } else if (env.kind == CollabMsgKind.Leave) {
+            CollabConnBinding leaveBind = this.FindBindingLocked(conn);
+            if (leaveBind != null) { leaveBind.RemoveRoom(env.roomId); }
+        } else if (env.kind == CollabMsgKind.VersionCreateReq && this.store != null && room.nextVersionSeq > prevNextVerSeq) {
+            try { this.store.SaveRoomEx(room, false); } catch (Exception) { /* best-effort */ }
+        } else if (env.kind == CollabMsgKind.VersionRestoreReq && this.store != null && room.serverRev > prevServerRev) {
+            try { this.store.SaveRoomEx(room, true); } catch (Exception) { /* best-effort */ }
+        }
+
+        for (int i = 0; i < dispatches.Count; i = i + 1) {
+            CollabDispatchItem item = dispatches[i];
+            if (item == null || item.envelope == null) { continue; }
+            CollabClientConn dstConn = null;
+            this.clientConns.TryGetValue(item.targetClientId, out dstConn);
+            if (dstConn == null && item.targetClientId == senderCid) { dstConn = conn; }
+            if (dstConn != null && dstConn.IsConnected()) {
+                this.EnqueueLocked(dstConn, item.envelope.EncodeJson(), drainTargets, evictedConns);
+            }
+        }
+    }
+
+    async string HandleMessageAsync(CollabClientConn conn, string rawMsg) {
+        if (conn == null || rawMsg == null || rawMsg == "") { return ""; }
+        if (rawMsg.Length > CollabWsServer.MaxRawMsgBytes) {
+            if (conn.IsConnected()) {
+                try { await conn.SendAsync(CollabWsServer.BuildRejectJson("", "", "", "消息体积超过上限")); } catch (Exception) { }
+            }
+            return "";
+        }
+        if (rawMsg.Trim() == "ping") {
+            if (conn.IsConnected()) {
+                try { await conn.SendAsync("pong"); } catch (Exception) { }
+            }
+            return "";
+        }
+        if (rawMsg.Length > 131072 && !this.IsBoundConnection(conn)) {
+            if (await this.RejectPreAuthLargePacketAsync(conn, rawMsg)) { return ""; }
+        }
+
+        CollabEnvelope env = null;
+        try { env = CollabEnvelope.DecodeJson(rawMsg); } catch (Exception) { return ""; }
+        if (env == null) { return ""; }
+        if (env.kind == CollabMsgKind.Ping) {
+            await this.ReplyPingEnvelopeAsync(conn, env);
+            return "";
+        }
+        if (env.roomId == "") { return ""; }
+        if (env.ops != null && env.ops.Count > CollabWsServer.MaxOpsPerMsg) {
+            if (conn.IsConnected()) {
+                try { await conn.SendAsync(CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "单次提交操作数超过上限")); } catch (Exception) { }
+            }
+            return "";
+        }
+
+        List<CollabClientConn> evictedConns = new List<CollabClientConn>();
+        List<CollabClientConn> drainTargets = new List<CollabClientConn>();
+        string senderCid = env.senderClientId == null ? "" : env.senderClientId;
+
+        this.stateLock.WaitOne();
+        try {
+            if (!conn.IsConnected()) { return ""; }
+            long nowMs = Environment.TickCount64;
+            if (env.kind == CollabMsgKind.JoinReq && (this.lastSweepMs == 0L || (nowMs - this.lastSweepMs) >= 10000L)) {
+                this.lastSweepMs = nowMs;
+                this.SweepIdleConnectionsLocked(nowMs, evictedConns, drainTargets);
+            }
+            if (senderCid == "") {
+                if (conn.IsConnected()) {
+                    this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "缺少客户端标识"), drainTargets, evictedConns);
+                }
+            } else if (this.CheckBindingAndRateLocked(conn, env, senderCid, nowMs, drainTargets, evictedConns)) {
+                CollabUserCtx authCtx = null;
+                string joinUid = "";
+                if (this.AuthenticateJoinLocked(conn, env, senderCid, drainTargets, evictedConns, out authCtx, out joinUid)) {
+                    bool createdNew = false;
+                    CollabServerRoom room = this.ResolveOrCreateRoomLocked(conn, env, authCtx, drainTargets, evictedConns, out createdNew);
+                    if (room != null) {
+                        this.ApplyRoomEnvelopeLocked(conn, room, createdNew, env, senderCid, authCtx, joinUid, drainTargets, evictedConns);
+                    }
+                }
+            }
+        } catch (Exception) {
+            if (conn.IsConnected()) {
+                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "服务端内部处理异常"), drainTargets, evictedConns);
+            }
+        } finally {
+            this.stateLock.ReleaseMutex();
+        }
+
+        for (int i = 0; i < evictedConns.Count; i = i + 1) {
+            if (evictedConns[i] != null) { evictedConns[i].CloseNowAsync(); }
+        }
+        this.DrainTargetsFireAndForgetAsync(drainTargets);
+        return "";
+    }
+}

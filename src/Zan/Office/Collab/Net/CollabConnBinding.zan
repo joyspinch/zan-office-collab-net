@@ -1,0 +1,74 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Threading;
+using Zan.Json;
+using Zan.Net.Sockets;
+using Zan.Net.WebSocket;
+using Zan.Net.WebSocket.Secure;
+using Zan.Office.Collab;
+
+namespace Zan.Office.Collab.Net;
+
+public class CollabConnBinding {
+    public CollabClientConn conn;
+    public string clientId;
+    public string userId;
+    public List<string> roomIds;
+    public long lastSeenMs;
+    public double rateTokens;
+    public long rateLastRefillMs;
+
+    public CollabConnBinding(CollabClientConn conn, string clientId) {
+        this.conn = conn;
+        this.clientId = clientId == null ? "" : clientId;
+        this.userId = "";
+        this.roomIds = new List<string>();
+        long now = Environment.TickCount64;
+        this.lastSeenMs = now;
+        this.rateTokens = 60.0;
+        this.rateLastRefillMs = now;
+    }
+
+    public void Touch(long nowMs) {
+        this.lastSeenMs = nowMs;
+    }
+
+    // 令牌桶速率限制：支持突发 burst + 平滑补充 refillPerSec；返回 false 表示触发限流。
+    public bool TryConsumeRateToken(long nowMs, double maxBurst, double refillPerSec, double cost) {
+        if (maxBurst <= 0.0) { return true; }
+        if (this.rateTokens > maxBurst) { this.rateTokens = maxBurst; }
+        long elapsedMs = nowMs - this.rateLastRefillMs;
+        if (elapsedMs > 0L) {
+            if (refillPerSec > 0.0) {
+                double add = ((double)elapsedMs / 1000.0) * refillPerSec;
+                this.rateTokens = this.rateTokens + add;
+                if (this.rateTokens > maxBurst) { this.rateTokens = maxBurst; }
+            }
+            this.rateLastRefillMs = nowMs;
+        }
+        double need = cost > 0.0 ? cost : 1.0;
+        if (this.rateTokens < need) {
+            return false;
+        }
+        this.rateTokens = this.rateTokens - need;
+        return true;
+    }
+
+    public void AddRoom(string roomId) {
+        if (roomId == null || roomId == "") { return; }
+        for (int i = 0; i < this.roomIds.Count; i = i + 1) {
+            if (this.roomIds[i] == roomId) { return; }
+        }
+        this.roomIds.Add(roomId);
+    }
+
+    public void RemoveRoom(string roomId) {
+        if (roomId == null || roomId == "") { return; }
+        for (int i = this.roomIds.Count - 1; i >= 0; i = i - 1) {
+            if (this.roomIds[i] == roomId) {
+                this.roomIds.RemoveAt(i);
+            }
+        }
+    }
+}
