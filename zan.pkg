@@ -3,7 +3,7 @@ namespace_root = "Zan.Office.Collab.Net"
 version = "1.0.0"
 description = "Production WebSocket transport, multi-room collaboration server, and WAL+Snapshot persistence store for Zan.Office.Collab — zero GUI dependencies"
 author = "Zan Team"
-license = "MIT"
+license = "LicenseRef-Zan-MIT-Custom"
 catalog = "Zan.Office.Collab.Net"
 capabilities = ["File", "Net"]
 
