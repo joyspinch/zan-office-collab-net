@@ -15,7 +15,7 @@ public class CollabClientConn {
 
     public WebSocketConnection wsConn;
     public WssConnection wssConn;
-    private Mutex sendLock;
+    private object sendLock;
     private Queue<string> sendQueue;
     private long queuedBytes;
     private bool stopped;
@@ -28,7 +28,7 @@ public class CollabClientConn {
     public CollabClientConn(WebSocketConnection wsConn, WssConnection wssConn) {
         this.wsConn = wsConn;
         this.wssConn = wssConn;
-        this.sendLock = new Mutex();
+        this.sendLock = new object();
         this.sendQueue = new Queue<string>();
         this.sendDraining = false;
         this.drainTask = 0;
@@ -40,15 +40,11 @@ public class CollabClientConn {
     }
 
     public bool IsConnected() {
-        this.sendLock.WaitOne();
-        try { return !this.stopped && this.TransportConnected(); }
-        finally { this.sendLock.ReleaseMutex(); }
+        lock (this.sendLock) { return !this.stopped && this.TransportConnected(); }
     }
 
     public long QueuedBytes() {
-        this.sendLock.WaitOne();
-        try { return this.queuedBytes; }
-        finally { this.sendLock.ReleaseMutex(); }
+        lock (this.sendLock) { return this.queuedBytes; }
     }
 
     private bool TransportConnected() {
@@ -88,8 +84,7 @@ public class CollabClientConn {
     public bool EnqueueOutbound(string text, out bool overflow) {
         overflow = false;
         if (text == null) { return false; }
-        this.sendLock.WaitOne();
-        try {
+        lock (this.sendLock) {
             if (this.stopped || !this.TransportConnected()) { return false; }
             // 空队列允许单个大快照通过。已交给写泵的帧最多一条。
             if (this.sendQueue.Count() >= CollabClientConn.MaxOutboundQueue
@@ -103,8 +98,6 @@ public class CollabClientConn {
             if (this.sendDraining) { return false; }
             this.sendDraining = true;
             return true;
-        } finally {
-            this.sendLock.ReleaseMutex();
         }
     }
 
@@ -112,8 +105,7 @@ public class CollabClientConn {
         int lastRes = 0;
         while (true) {
             string next = null;
-            this.sendLock.WaitOne();
-            try {
+            lock (this.sendLock) {
                 if (this.stopped || !this.TransportConnected()) {
                     this.StopLocked(false);
                     return -1;
@@ -124,8 +116,6 @@ public class CollabClientConn {
                 }
                 next = this.sendQueue.Dequeue();
                 this.queuedBytes = this.queuedBytes - next.Length;
-            } finally {
-                this.sendLock.ReleaseMutex();
             }
             try {
                 lastRes = await this.RawSendAsync(next);
@@ -134,9 +124,9 @@ public class CollabClientConn {
             }
             // TCP 可能只写出了帧的一部分，此时继续写下一帧会破坏消息边界。
             if (lastRes != next.Length + WsFrame.HeaderLen(next.Length)) {
-                this.sendLock.WaitOne();
-                this.StopLocked(true);
-                this.sendLock.ReleaseMutex();
+                lock (this.sendLock) {
+                    this.StopLocked(true);
+                }
                 this.CloseNowAsync();
                 return -1;
             }
@@ -162,10 +152,11 @@ public class CollabClientConn {
     }
 
     public void CloseNowAsync() {
-        this.sendLock.WaitOne();
-        this.StopLocked(false);
-        bool abort = this.aborted;
-        this.sendLock.ReleaseMutex();
+        bool abort = false;
+        lock (this.sendLock) {
+            this.StopLocked(false);
+            abort = this.aborted;
+        }
         if (abort) {
             if (this.wsConn != null) { this.wsConn.Abort(); }
             if (this.wssConn != null) { this.wssConn.Abort(); }

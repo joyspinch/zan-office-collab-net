@@ -32,7 +32,7 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     public int heartbeatTimeoutMs;
     public int pongCount;
 
-    private Mutex ioLock;
+    private object ioLock;
     private List<string> outboundQueue;
     private List<int> inboundEventKinds;     // 0 = disconnected, 1 = connected, 2 = message
     private List<CollabEnvelope> inboundEnvelopes;
@@ -63,7 +63,7 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         this.heartbeatIntervalMs = 15000;
         this.heartbeatTimeoutMs = 10000;
         this.pongCount = 0;
-        this.ioLock = new Mutex();
+        this.ioLock = new object();
         this.outboundQueue = new List<string>();
         this.inboundEventKinds = new List<int>();
         this.inboundEnvelopes = new List<CollabEnvelope>();
@@ -133,12 +133,7 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     }
 
     public override bool IsConnected() {
-        this.ioLock.WaitOne();
-        try {
-            return this.connected;
-        } finally {
-            this.ioLock.ReleaseMutex();
-        }
+        lock (this.ioLock) { return this.connected; }
     }
 
     public override void SetSink(CollabSink sink) {
@@ -148,15 +143,11 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     public static readonly int MaxQueueSize = 2048;
 
     public long InboundQueuedBytes() {
-        this.ioLock.WaitOne();
-        try { return this.inboundBytes; }
-        finally { this.ioLock.ReleaseMutex(); }
+        lock (this.ioLock) { return this.inboundBytes; }
     }
 
     public long InboundOverflowCount() {
-        this.ioLock.WaitOne();
-        try { return this.inboundOverflows; }
-        finally { this.ioLock.ReleaseMutex(); }
+        lock (this.ioLock) { return this.inboundOverflows; }
     }
 
     private void ResetInboundLocked() {
@@ -186,18 +177,17 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     }
 
     public override void SchedulePoll(long deadlineMs) {
-        this.ioLock.WaitOne();
-        if (this.connected && (this.syncWakeMs == 0L || deadlineMs < this.syncWakeMs)) {
-            this.syncWakeMs = deadlineMs;
+        lock (this.ioLock) {
+            if (this.connected && (this.syncWakeMs == 0L || deadlineMs < this.syncWakeMs)) {
+                this.syncWakeMs = deadlineMs;
+            }
         }
-        this.ioLock.ReleaseMutex();
     }
 
     public override bool SendEnvelope(CollabEnvelope env) {
         if (env == null) { return false; }
         string raw = env.EncodeJson();
-        this.ioLock.WaitOne();
-        try {
+        lock (this.ioLock) {
             if (!this.connected) { return false; }
             if (this.outboundQueue.Count >= WsCollabTransport.MaxQueueSize) { return false; }
             // 空队列允许单个大快照通过，避免单帧大于预算时永久重试。
@@ -205,49 +195,50 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
             this.outboundBytes = this.outboundBytes + raw.Length;
             this.outboundQueue.Add(raw);
             return true;
-        } finally {
-            this.ioLock.ReleaseMutex();
         }
     }
 
     public void Start() {
-        this.ioLock.WaitOne();
-        bool alreadyRunning = this.running;
-        bool needWait = !this.running && !this.workerExited;
-        this.ioLock.ReleaseMutex();
+        bool alreadyRunning = false;
+        bool needWait = false;
+        lock (this.ioLock) {
+            alreadyRunning = this.running;
+            needWait = !this.running && !this.workerExited;
+        }
         if (alreadyRunning) { return; }
         if (needWait) {
             this.WaitStopped(500);
         }
-        this.ioLock.WaitOne();
-        if (this.running || !this.workerExited) {
-            this.ioLock.ReleaseMutex();
-            return;
+        bool started = false;
+        lock (this.ioLock) {
+            if (!this.running && this.workerExited) {
+                this.running = true;
+                this.stopRequested = false;
+                this.workerExited = false;
+                started = true;
+            }
         }
-        this.running = true;
-        this.stopRequested = false;
-        this.workerExited = false;
-        this.ioLock.ReleaseMutex();
+        if (!started) { return; }
         Thread.Start(this.WorkerThreadEntry);
     }
 
     public void Stop() {
         WebSocketClient cli = null;
         WssClient wssCli = null;
-        this.ioLock.WaitOne();
-        this.stopRequested = true;
-        this.running = false;
-        this.connected = false;
-        this.pingPending = false;
-        this.syncWakeMs = 0L;
-        cli = this.activeClient;
-        wssCli = this.activeWssClient;
-        this.activeClient = null;
-        this.activeWssClient = null;
-        this.outboundQueue.Clear();
-        this.outboundBytes = 0L;
-        this.ResetInboundLocked();
-        this.ioLock.ReleaseMutex();
+        lock (this.ioLock) {
+            this.stopRequested = true;
+            this.running = false;
+            this.connected = false;
+            this.pingPending = false;
+            this.syncWakeMs = 0L;
+            cli = this.activeClient;
+            wssCli = this.activeWssClient;
+            this.activeClient = null;
+            this.activeWssClient = null;
+            this.outboundQueue.Clear();
+            this.outboundBytes = 0L;
+            this.ResetInboundLocked();
+        }
 
         if (cli != null) {
             cli.CloseNow();
@@ -265,16 +256,14 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     public bool WaitStopped(int timeoutMs) {
         int waited = 0;
         while (waited < timeoutMs) {
-            this.ioLock.WaitOne();
-            bool done = this.workerExited;
-            this.ioLock.ReleaseMutex();
+            bool done = false;
+            lock (this.ioLock) { done = this.workerExited; }
             if (done) { return true; }
             Thread.Sleep(10);
             waited = waited + 10;
         }
-        this.ioLock.WaitOne();
-        bool fin = this.workerExited;
-        this.ioLock.ReleaseMutex();
+        bool fin = false;
+        lock (this.ioLock) { fin = this.workerExited; }
         return fin;
     }
 
@@ -286,17 +275,21 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     // 主线程 / UI 帧循环调用：非阻塞按严格 FIFO 到达顺序排空后台线程收到的连接事件与协同信封。
     public int PollIncoming() {
         // 非空时整批交接，锁内不逐条复制。空闲帧复用原队列。
-        this.ioLock.WaitOne();
-        long scheduled = this.syncWakeMs;
-        List<int> kinds = this.inboundEventKinds;
-        List<CollabEnvelope> envs = this.inboundEnvelopes;
-        int count = kinds.Count;
-        if (count > 0) {
-            this.inboundEventKinds = new List<int>();
-            this.inboundEnvelopes = new List<CollabEnvelope>();
-            this.inboundBytes = 0L;
+        long scheduled = 0L;
+        List<int> kinds = null;
+        List<CollabEnvelope> envs = null;
+        int count = 0;
+        lock (this.ioLock) {
+            scheduled = this.syncWakeMs;
+            kinds = this.inboundEventKinds;
+            envs = this.inboundEnvelopes;
+            count = kinds.Count;
+            if (count > 0) {
+                this.inboundEventKinds = new List<int>();
+                this.inboundEnvelopes = new List<CollabEnvelope>();
+                this.inboundBytes = 0L;
+            }
         }
-        this.ioLock.ReleaseMutex();
 
         int handled = 0;
         CollabSink s = this.sink;
@@ -318,18 +311,13 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         // 先交付同批响应，避免超时边界重复发包。后台线程只负责到期唤醒。
         long deadline = s != null ? s.PollSync(Environment.TickCount64) : 0L;
         if (deadline != scheduled) {
-            this.ioLock.WaitOne();
-            this.syncWakeMs = deadline;
-            this.ioLock.ReleaseMutex();
+            lock (this.ioLock) { this.syncWakeMs = deadline; }
         }
         return handled;
     }
 
     bool ShouldStop() {
-        this.ioLock.WaitOne();
-        bool s = this.stopRequested;
-        this.ioLock.ReleaseMutex();
-        return s;
+        lock (this.ioLock) { return this.stopRequested; }
     }
 
     void TriggerWake() {
@@ -375,20 +363,20 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
 
     void MarkConnectionDropped(WebSocketClient ws, WssClient wss) {
         bool emitDrop = false;
-        this.ioLock.WaitOne();
-        if (this.connected && this.activeClient == ws && this.activeWssClient == wss) {
-            this.connected = false;
-            this.activeClient = null;
-            this.activeWssClient = null;
-            this.pingPending = false;
-            this.outboundQueue.Clear();
-            this.outboundBytes = 0L;
-            if (!this.stopRequested) {
-                this.QueueConnectionLocked(false);
-                emitDrop = true;
+        lock (this.ioLock) {
+            if (this.connected && this.activeClient == ws && this.activeWssClient == wss) {
+                this.connected = false;
+                this.activeClient = null;
+                this.activeWssClient = null;
+                this.pingPending = false;
+                this.outboundQueue.Clear();
+                this.outboundBytes = 0L;
+                if (!this.stopRequested) {
+                    this.QueueConnectionLocked(false);
+                    emitDrop = true;
+                }
             }
         }
-        this.ioLock.ReleaseMutex();
         WsCollabTransport.CloseClientNow(ws, wss);
         if (emitDrop) {
             this.TriggerWake();
@@ -403,33 +391,35 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
             bool pingTimedOut = false;
             long now = Environment.TickCount64;
 
-            this.ioLock.WaitOne();
-            if (!this.connected || this.activeClient != ws || this.activeWssClient != wss) {
-                this.ioLock.ReleaseMutex();
-                break;
-            }
-            if (this.outboundQueue.Count > 0) {
-                batch = this.outboundQueue;
-                this.outboundQueue = new List<string>();
-                this.outboundBytes = 0L;
-            }
-            if (this.syncWakeMs > 0L && now >= this.syncWakeMs) {
-                this.syncWakeMs = 0L;
-                wakeSync = true;
-            }
-            // 按上次探测时刻定期核对版本，持续收到光标消息也不能推迟探测。
-            if (this.heartbeatIntervalMs > 0) {
-                if (this.pingPending) {
-                    if (this.heartbeatTimeoutMs > 0 && (now - this.pingSentMs) >= (long)this.heartbeatTimeoutMs) {
-                        pingTimedOut = true;
+            bool sessionDead = false;
+            lock (this.ioLock) {
+                if (!this.connected || this.activeClient != ws || this.activeWssClient != wss) {
+                    sessionDead = true;
+                } else {
+                    if (this.outboundQueue.Count > 0) {
+                        batch = this.outboundQueue;
+                        this.outboundQueue = new List<string>();
+                        this.outboundBytes = 0L;
                     }
-                } else if ((now - this.pingSentMs) >= (long)this.heartbeatIntervalMs) {
-                    needPing = true;
-                    this.pingPending = true;
-                    this.pingSentMs = now;
+                    if (this.syncWakeMs > 0L && now >= this.syncWakeMs) {
+                        this.syncWakeMs = 0L;
+                        wakeSync = true;
+                    }
+                    // 按上次探测时刻定期核对版本，持续收到光标消息也不能推迟探测。
+                    if (this.heartbeatIntervalMs > 0) {
+                        if (this.pingPending) {
+                            if (this.heartbeatTimeoutMs > 0 && (now - this.pingSentMs) >= (long)this.heartbeatTimeoutMs) {
+                                pingTimedOut = true;
+                            }
+                        } else if ((now - this.pingSentMs) >= (long)this.heartbeatIntervalMs) {
+                            needPing = true;
+                            this.pingPending = true;
+                            this.pingSentMs = now;
+                        }
+                    }
                 }
             }
-            this.ioLock.ReleaseMutex();
+            if (sessionDead) { break; }
 
             if (pingTimedOut) {
                 this.MarkConnectionDropped(ws, wss);
@@ -505,20 +495,24 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
                     continue;
                 }
 
-                this.ioLock.WaitOne();
-                if (this.stopRequested) {
-                    this.ioLock.ReleaseMutex();
+                bool abortConnect = false;
+                lock (this.ioLock) {
+                    if (this.stopRequested) {
+                        abortConnect = true;
+                    } else {
+                        this.activeClient = ws;
+                        this.activeWssClient = wss;
+                        this.connected = true;
+                        this.syncWakeMs = 0L;
+                        this.pingSentMs = Environment.TickCount64;
+                        this.pingPending = false;
+                        this.QueueConnectionLocked(true);
+                    }
+                }
+                if (abortConnect) {
                     WsCollabTransport.CloseClientNow(ws, wss);
                     break;
                 }
-                this.activeClient = ws;
-                this.activeWssClient = wss;
-                this.connected = true;
-                this.syncWakeMs = 0L;
-                this.pingSentMs = Environment.TickCount64;
-                this.pingPending = false;
-                this.QueueConnectionLocked(true);
-                this.ioLock.ReleaseMutex();
                 this.TriggerWake();
 
                 long sendLoopTask = Task.Spawn(this.SendLoopAsync(ws, wss));
@@ -536,29 +530,31 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
                         if (probe == null) { continue; }
                         bool isPreBindReject = (probe.kind == CollabMsgKind.OpReject && (probe.ackOpId == null || probe.ackOpId == ""));
                         bool notify = false;
-                        this.ioLock.WaitOne();
-                        if (!this.connected || this.activeClient != ws || this.activeWssClient != wss) {
-                            this.ioLock.ReleaseMutex();
-                            break;
-                        }
-                        if (!isPreBindReject) { this.pingPending = false; }
-                        if (probe.kind != CollabMsgKind.OpReject) { this.reconnectDelayMs = 800; }
-                        if (probe.kind == CollabMsgKind.Pong) { this.pongCount = this.pongCount + 1; }
-                        if (probe.kind != CollabMsgKind.Pong || probe.roomId != "") {
-                            // 按原始 JSON 字节计，单独的大快照允许通过。丢失增量必须走断线追平。
-                            if (this.inboundEventKinds.Count >= WsCollabTransport.MaxQueueSize
-                                || (this.inboundBytes > 0L && this.inboundBytes + txt.Length > this.maxInboundBytes)) {
-                                this.ResetInboundLocked();
-                                this.inboundOverflows = this.inboundOverflows + 1L;
-                                this.ioLock.ReleaseMutex();
-                                break;
+                        bool breakRecv = false;
+                        lock (this.ioLock) {
+                            if (!this.connected || this.activeClient != ws || this.activeWssClient != wss) {
+                                breakRecv = true;
+                            } else {
+                                if (!isPreBindReject) { this.pingPending = false; }
+                                if (probe.kind != CollabMsgKind.OpReject) { this.reconnectDelayMs = 800; }
+                                if (probe.kind == CollabMsgKind.Pong) { this.pongCount = this.pongCount + 1; }
+                                if (probe.kind != CollabMsgKind.Pong || probe.roomId != "") {
+                                    // 按原始 JSON 字节计，单独的大快照允许通过。丢失增量必须走断线追平。
+                                    if (this.inboundEventKinds.Count >= WsCollabTransport.MaxQueueSize
+                                        || (this.inboundBytes > 0L && this.inboundBytes + txt.Length > this.maxInboundBytes)) {
+                                        this.ResetInboundLocked();
+                                        this.inboundOverflows = this.inboundOverflows + 1L;
+                                        breakRecv = true;
+                                    } else {
+                                        this.inboundEventKinds.Add(2);
+                                        this.inboundEnvelopes.Add(probe);
+                                        this.inboundBytes = this.inboundBytes + txt.Length;
+                                        notify = true;
+                                    }
+                                }
                             }
-                            this.inboundEventKinds.Add(2);
-                            this.inboundEnvelopes.Add(probe);
-                            this.inboundBytes = this.inboundBytes + txt.Length;
-                            notify = true;
                         }
-                        this.ioLock.ReleaseMutex();
+                        if (breakRecv) { break; }
                         if (notify) { this.TriggerWake(); }
                         if (isPreBindReject && probe.reason != null
                             && (probe.reason.Contains("令牌") || probe.reason.Contains("身份")
@@ -586,11 +582,11 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         } catch (Exception) {
             // best-effort: ignore non-fatal transport send/flush failure
         } finally {
-            this.ioLock.WaitOne();
-            this.connected = false;
-            this.workerExited = true;
-            this.running = false;
-            this.ioLock.ReleaseMutex();
+            lock (this.ioLock) {
+                this.connected = false;
+                this.workerExited = true;
+                this.running = false;
+            }
         }
         return 0;
     }

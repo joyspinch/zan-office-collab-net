@@ -165,11 +165,8 @@ public partial class CollabWsServer {
         }
         bool preAuthOk = false;
         if (hdrOk && preKind == 1 && preRoom != "" && preCid != "" && rawMsg.Length <= 34603008) {
-            this.stateLock.WaitOne();
-            try {
+            lock (this.stateLock) {
                 preAuthOk = this.CheckPreAuthTokenLocked(prePerm);
-            } finally {
-                this.stateLock.ReleaseMutex();
             }
         }
         if (preAuthOk) { return false; }
@@ -183,8 +180,7 @@ public partial class CollabWsServer {
 
     private async void ReplyPingEnvelopeAsync(CollabClientConn conn, CollabEnvelope env) {
         CollabEnvelope pong = null;
-        this.stateLock.WaitOne();
-        try {
+        lock (this.stateLock) {
             CollabConnBinding pb = this.FindBindingLocked(conn);
             if (pb != null) {
                 pb.Touch(Environment.TickCount64);
@@ -196,8 +192,6 @@ public partial class CollabWsServer {
                     pong = boundRoom.BuildPong(pb.clientId);
                 }
             }
-        } finally {
-            this.stateLock.ReleaseMutex();
         }
         if (conn.IsConnected()) {
             if (pong == null) {
@@ -449,35 +443,34 @@ public partial class CollabWsServer {
         List<CollabClientConn> drainTargets = new List<CollabClientConn>();
         string senderCid = env.senderClientId == null ? "" : env.senderClientId;
 
-        this.stateLock.WaitOne();
-        try {
-            if (!conn.IsConnected()) { return ""; }
-            long nowMs = Environment.TickCount64;
-            if (env.kind == CollabMsgKind.JoinReq && (this.lastSweepMs == 0L || (nowMs - this.lastSweepMs) >= 10000L)) {
-                this.lastSweepMs = nowMs;
-                this.SweepIdleConnectionsLocked(nowMs, evictedConns, drainTargets);
-            }
-            if (senderCid == "") {
-                if (conn.IsConnected()) {
-                    this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "缺少客户端标识"), drainTargets, evictedConns);
+        lock (this.stateLock) {
+            try {
+                if (!conn.IsConnected()) { return ""; }
+                long nowMs = Environment.TickCount64;
+                if (env.kind == CollabMsgKind.JoinReq && (this.lastSweepMs == 0L || (nowMs - this.lastSweepMs) >= 10000L)) {
+                    this.lastSweepMs = nowMs;
+                    this.SweepIdleConnectionsLocked(nowMs, evictedConns, drainTargets);
                 }
-            } else if (this.CheckBindingAndRateLocked(conn, env, senderCid, nowMs, drainTargets, evictedConns)) {
-                CollabUserCtx authCtx = null;
-                string joinUid = "";
-                if (this.AuthenticateJoinLocked(conn, env, senderCid, drainTargets, evictedConns, out authCtx, out joinUid)) {
-                    bool createdNew = false;
-                    CollabServerRoom room = this.ResolveOrCreateRoomLocked(conn, env, authCtx, drainTargets, evictedConns, out createdNew);
-                    if (room != null) {
-                        this.ApplyRoomEnvelopeLocked(conn, room, createdNew, env, senderCid, authCtx, joinUid, drainTargets, evictedConns);
+                if (senderCid == "") {
+                    if (conn.IsConnected()) {
+                        this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "缺少客户端标识"), drainTargets, evictedConns);
+                    }
+                } else if (this.CheckBindingAndRateLocked(conn, env, senderCid, nowMs, drainTargets, evictedConns)) {
+                    CollabUserCtx authCtx = null;
+                    string joinUid = "";
+                    if (this.AuthenticateJoinLocked(conn, env, senderCid, drainTargets, evictedConns, out authCtx, out joinUid)) {
+                        bool createdNew = false;
+                        CollabServerRoom room = this.ResolveOrCreateRoomLocked(conn, env, authCtx, drainTargets, evictedConns, out createdNew);
+                        if (room != null) {
+                            this.ApplyRoomEnvelopeLocked(conn, room, createdNew, env, senderCid, authCtx, joinUid, drainTargets, evictedConns);
+                        }
                     }
                 }
+            } catch (Exception) {
+                if (conn.IsConnected()) {
+                    this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "服务端内部处理异常"), drainTargets, evictedConns);
+                }
             }
-        } catch (Exception) {
-            if (conn.IsConnected()) {
-                this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "服务端内部处理异常"), drainTargets, evictedConns);
-            }
-        } finally {
-            this.stateLock.ReleaseMutex();
         }
 
         for (int i = 0; i < evictedConns.Count; i = i + 1) {
