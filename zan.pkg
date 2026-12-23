@@ -9,11 +9,9 @@ capabilities = ["File", "Net"]
 
 [dependencies]
 Zan.Bitable.Core = { version = "^1.0.0", source = "github:joyspinch/zan-bitable-core#main" }
-Zan.Docx = { version = "^1.0.0", source = "github:joyspinch/zan-docx#main" }
 Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
 Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
 Zan.Office.Collab = { version = "^1.0.0", source = "github:joyspinch/zan-office-collab#main" }
 Zan.Office.Core = { version = "^1.0.0", source = "github:joyspinch/zan-office-core#main" }
-Zan.Pptx = { version = "^1.0.0", source = "github:joyspinch/zan-pptx#main" }
 Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }
 Zan.Xlsx = { version = "^1.0.0", source = "github:joyspinch/zan-xlsx#main" }
