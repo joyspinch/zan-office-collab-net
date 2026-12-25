@@ -7,10 +7,6 @@ using Zan.Office.Collab;
 
 namespace Zan.Office.Collab.Net;
 
-// UI 主线程即时唤醒钩子（保持 Collab.Net 零 GUI 依赖，由应用层注入 App.Post+Invalidate）。
-public abstract class ICollabWakeup {
-    public abstract void Wake();
-}
 
 // 生产级 WebSocket 协同客户端传输实现：
 //   - 实现 ICollabTransport，与 CollabClientSession 无缝衔接
