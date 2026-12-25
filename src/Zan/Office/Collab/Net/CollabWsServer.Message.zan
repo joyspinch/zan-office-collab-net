@@ -410,13 +410,13 @@ public partial class CollabWsServer {
         if (conn == null || rawMsg == null || rawMsg == "") { return ""; }
         if (rawMsg.Length > CollabWsServer.MaxRawMsgBytes) {
             if (conn.IsConnected()) {
-                try { await conn.SendAsync(CollabWsServer.BuildRejectJson("", "", "", "消息体积超过上限")); } catch (Exception) { }
+                try { await conn.SendAsync(CollabWsServer.BuildRejectJson("", "", "", "消息体积超过上限")); } catch (Exception catchEx) { Console.ErrorWriteLine("[CollabWsServer.Message] " + catchEx.Message); }
             }
             return "";
         }
         if (rawMsg.Trim() == "ping") {
             if (conn.IsConnected()) {
-                try { await conn.SendAsync("pong"); } catch (Exception) { }
+                try { await conn.SendAsync("pong"); } catch (Exception catchEx) { Console.ErrorWriteLine("[CollabWsServer.Message] " + catchEx.Message); }
             }
             return "";
         }
@@ -434,7 +434,7 @@ public partial class CollabWsServer {
         if (env.roomId == "") { return ""; }
         if (env.ops != null && env.ops.Count > CollabWsServer.MaxOpsPerMsg) {
             if (conn.IsConnected()) {
-                try { await conn.SendAsync(CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "单次提交操作数超过上限")); } catch (Exception) { }
+                try { await conn.SendAsync(CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "单次提交操作数超过上限")); } catch (Exception catchEx) { Console.ErrorWriteLine("[CollabWsServer.Message] " + catchEx.Message); }
             }
             return "";
         }
