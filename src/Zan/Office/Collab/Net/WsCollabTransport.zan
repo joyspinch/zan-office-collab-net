@@ -31,9 +31,9 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     private object ioLock;
     private List<string> outboundQueue;
     private List<int> inboundEventKinds;     // 0 = disconnected, 1 = connected, 2 = message
-    private List<CollabEnvelope> inboundEnvelopes;
-    private WebSocketClient activeClient;
-    private WssClient activeWssClient;
+    private List<CollabEnvelope?> inboundEnvelopes;
+    private WebSocketClient? activeClient;
+    private WssClient? activeWssClient;
     private long syncWakeMs;
     private long inboundBytes;
     private long inboundOverflows;
@@ -42,8 +42,8 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     public long maxOutboundBytes = 33554432L;
     private long pingSentMs;
     private bool pingPending;
-    weak CollabSink sink;
-    public ICollabWakeup wakeup;
+    weak CollabSink? sink;
+    public ICollabWakeup? wakeup;
 
     public WsCollabTransport(string wsUrl) {
         this.host = "127.0.0.1";
@@ -62,7 +62,7 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         this.ioLock = new object();
         this.outboundQueue = new List<string>();
         this.inboundEventKinds = new List<int>();
-        this.inboundEnvelopes = new List<CollabEnvelope>();
+        this.inboundEnvelopes = new List<CollabEnvelope?>();
         this.activeClient = null;
         this.activeWssClient = null;
         this.syncWakeMs = 0L;
@@ -124,7 +124,7 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         }
     }
 
-    public void SetWakeup(ICollabWakeup w) {
+    public void SetWakeup(ICollabWakeup? w) {
         this.wakeup = w;
     }
 
@@ -219,8 +219,8 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     }
 
     public void Stop() {
-        WebSocketClient cli = null;
-        WssClient wssCli = null;
+        WebSocketClient? cli = null;
+        WssClient? wssCli = null;
         lock (this.ioLock) {
             this.stopRequested = true;
             this.running = false;
@@ -272,35 +272,39 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     public int PollIncoming() {
         // 非空时整批交接，锁内不逐条复制。空闲帧复用原队列。
         long scheduled = 0L;
-        List<int> kinds = null;
-        List<CollabEnvelope> envs = null;
+        List<int>? kinds = null;
+        List<CollabEnvelope?>? envs = null;
         int count = 0;
         lock (this.ioLock) {
             scheduled = this.syncWakeMs;
-            kinds = this.inboundEventKinds;
-            envs = this.inboundEnvelopes;
-            count = kinds.Count;
+            List<int> kList = this.inboundEventKinds;
+            List<CollabEnvelope?> eList = this.inboundEnvelopes;
+            kinds = kList;
+            envs = eList;
+            count = kList.Count;
             if (count > 0) {
                 this.inboundEventKinds = new List<int>();
-                this.inboundEnvelopes = new List<CollabEnvelope>();
+                this.inboundEnvelopes = new List<CollabEnvelope?>();
                 this.inboundBytes = 0L;
             }
         }
 
         int handled = 0;
-        CollabSink s = this.sink;
-        for (int i = 0; i < count; i = i + 1) {
-            int k = kinds[i];
-            if (k == 0 || k == 1) {
-                if (s != null) {
-                    s.OnConnectionChanged(k != 0);
-                }
-                handled = handled + 1;
-            } else if (k == 2) {
-                CollabEnvelope env = envs[i];
-                if (env != null && s != null) {
-                    s.OnEnvelope(env);
+        CollabSink? s = this.sink;
+        if (kinds != null && envs != null) {
+            for (int i = 0; i < count; i = i + 1) {
+                int k = kinds[i];
+                if (k == 0 || k == 1) {
+                    if (s != null) {
+                        s.OnConnectionChanged(k != 0);
+                    }
                     handled = handled + 1;
+                } else if (k == 2) {
+                    CollabEnvelope? env = envs[i];
+                    if (env != null && s != null) {
+                        s.OnEnvelope(env);
+                        handled = handled + 1;
+                    }
                 }
             }
         }
@@ -317,7 +321,7 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     }
 
     void TriggerWake() {
-        ICollabWakeup w = this.wakeup;
+        ICollabWakeup? w = this.wakeup;
         if (w != null) {
             w.Wake();
         }
@@ -327,18 +331,18 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         int r = await this.RunWorkerAsync();
     }
 
-    static bool IsClientConnected(WebSocketClient ws, WssClient wss) {
+    static bool IsClientConnected(WebSocketClient? ws, WssClient? wss) {
         if (ws != null) { return ws.IsConnected(); }
         if (wss != null) { return wss.IsConnected(); }
         return false;
     }
 
-    static void CloseClientNow(WebSocketClient ws, WssClient wss) {
+    static void CloseClientNow(WebSocketClient? ws, WssClient? wss) {
         if (ws != null) { ws.CloseNow(); }
         if (wss != null) { wss.CloseNow(); }
     }
 
-    static async bool SendClientTextAsync(WebSocketClient ws, WssClient wss, string text) {
+    static async bool SendClientTextAsync(WebSocketClient? ws, WssClient? wss, string text) {
         if (text == null) { return false; }
         try {
             if (ws != null) {
@@ -357,7 +361,7 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         return false;
     }
 
-    void MarkConnectionDropped(WebSocketClient ws, WssClient wss) {
+    void MarkConnectionDropped(WebSocketClient? ws, WssClient? wss) {
         bool emitDrop = false;
         lock (this.ioLock) {
             if (this.connected && this.activeClient == ws && this.activeWssClient == wss) {
@@ -379,9 +383,9 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
         }
     }
 
-    async void SendLoopAsync(WebSocketClient ws, WssClient wss) {
+    async void SendLoopAsync(WebSocketClient? ws, WssClient? wss) {
         while (!this.ShouldStop() && WsCollabTransport.IsClientConnected(ws, wss)) {
-            List<string> batch = null;
+            List<string>? batch = null;
             bool wakeSync = false;
             bool needPing = false;
             bool pingTimedOut = false;
@@ -460,8 +464,8 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
     async int RunWorkerAsync() {
         try {
             while (!this.ShouldStop()) {
-                WebSocketClient ws = null;
-                WssClient wss = null;
+                WebSocketClient? ws = null;
+                WssClient? wss = null;
                 try {
                     if (this.useTls) {
                         wss = await WssClient.ConnectAsync(this.host, this.port, this.path);
@@ -517,12 +521,12 @@ public class WsCollabTransport : ICollabTransport, IDisposable {
                 while (!this.ShouldStop() && WsCollabTransport.IsClientConnected(ws, wss)) {
                     string txt = "";
                     try {
-                        txt = ws != null ? await ws.RecvText(150) : await wss.RecvText();
+                        txt = ws != null ? await ws.RecvText(150) : (wss != null ? await wss.RecvText() : "");
                     } catch (Exception) {
                         break;
                     }
                     if (txt != null && txt != "") {
-                        CollabEnvelope probe = CollabEnvelope.DecodeJson(txt);
+                        CollabEnvelope? probe = CollabEnvelope.DecodeJson(txt);
                         if (probe == null) { continue; }
                         bool isPreBindReject = (probe.kind == CollabMsgKind.OpReject && (probe.ackOpId == null || probe.ackOpId == ""));
                         bool notify = false;

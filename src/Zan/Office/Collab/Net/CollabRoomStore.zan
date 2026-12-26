@@ -155,16 +155,20 @@ public class CollabRoomStore {
             return xd;
         }
         if (kind == CollabDocKind.Docx) {
-            DocxCollabDriver dd = new DocxCollabDriver(null);
+            DocDocument emptyDoc = new DocDocument();
+            emptyDoc.AddText("");
+            DocxCollabDriver dd = new DocxCollabDriver(emptyDoc);
             if (snapshotData != null && snapshotData != "") { dd.ImportSnapshot(snapshotData); }
             return dd;
         }
         if (kind == CollabDocKind.Pptx) {
-            PptxCollabDriver pd = new PptxCollabDriver(null);
+            Presentation emptyPres = new Presentation();
+            emptyPres.AddSlide();
+            PptxCollabDriver pd = new PptxCollabDriver(emptyPres);
             if (snapshotData != null && snapshotData != "") { pd.ImportSnapshot(snapshotData); }
             return pd;
         }
-        BitableCollabDriver bd = new BitableCollabDriver(null);
+        BitableCollabDriver bd = new BitableCollabDriver(new BitableBase("协同多维表"));
         if (snapshotData != null && snapshotData != "") { bd.ImportSnapshot(snapshotData); }
         return bd;
     }
@@ -336,12 +340,12 @@ public class CollabRoomStore {
         }
     }
 
-    public CollabServerRoom LoadRoomByMetaPath(string metaPath) {
+    public CollabServerRoom? LoadRoomByMetaPath(string metaPath) {
         if (metaPath == null) { return null; }
         CollabRoomStore.RecoverBackupIfNeeded(metaPath);
         string metaRaw = "";
         if (!CollabRoomStore.TryReadBounded(metaPath, MaxMetaBytes, out metaRaw)) { return null; }
-        JsonDoc metaDoc = null;
+        JsonDoc? metaDoc = null;
         try { metaDoc = JsonDoc.Parse(metaRaw); } catch (Exception) { return null; }
         if (metaDoc == null || metaDoc.root < 0 || metaDoc.KindAt(metaDoc.root) != 5) { return null; }
         int mr = metaDoc.root;
@@ -411,7 +415,7 @@ public class CollabRoomStore {
             for (int i = 0; i < lines.Count; i = i + 1) {
                 string line = lines[i].Trim();
                 if (line == "") { continue; }
-                CollabOp op = CollabOp.FromJson(line);
+                CollabOp? op = CollabOp.FromJson(line);
                 if (op == null) {
                     if (i == lines.Count - 1) { break; }
                     continue;
@@ -453,7 +457,7 @@ public class CollabRoomStore {
                         int c = verDoc.FirstChild(vArr);
                         for (int vi = 0; vi < n && c >= 0; vi = vi + 1) {
                             if (verDoc.KindAt(c) == 5) {
-                                CollabVersionMeta vm = CollabVersionMeta.FromDoc(verDoc, verDoc.Get(c, "meta"));
+                                CollabVersionMeta? vm = CollabVersionMeta.FromDoc(verDoc, verDoc.Get(c, "meta"));
                                 if (vm != null) {
                                     room.versionHistory.Add(new CollabVersionSnapshot(vm, verDoc.Str(c, "snapshotData", "")));
                                 }
@@ -480,7 +484,7 @@ public class CollabRoomStore {
         List<string> metaFiles = Directory.GetFiles(this.dataDir, "*.meta.json");
         for (int i = 0; i < metaFiles.Count; i = i + 1) {
             try {
-                CollabServerRoom r = this.LoadRoomByMetaPath(metaFiles[i]);
+                CollabServerRoom? r = this.LoadRoomByMetaPath(metaFiles[i]);
                 if (r != null) {
                     list.Add(r);
                 }
