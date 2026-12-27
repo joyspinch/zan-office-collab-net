@@ -65,7 +65,7 @@ public static class CollabJwt {
         long now = nowUnixSec > 0L ? nowUnixSec : (DateTime.UtcNow().ToUnixMilliseconds() / 1000L);
         JwtToken parsed = Jwt.ParseHs256(token, secret, now);
         if (!parsed.IsValid()) { return null; }
-        JsonDoc doc = parsed.PayloadDoc();
+        JsonDoc? doc = parsed.PayloadDoc();
         if (doc == null || doc.root < 0) { return null; }
         int expSlot = doc.Get(doc.root, "exp");
         if (expSlot >= 0 && doc.LongAt(expSlot, -1L) <= 0L) { return null; }
@@ -83,7 +83,8 @@ public static class CollabJwt {
     public static CollabUserCtx VerifyToUserCtx(string token, string secret, string expectedRoomId, long nowUnixSec) {
         JwtToken parsed = CollabJwt.ParseVerified(token, secret, nowUnixSec);
         if (parsed == null) { return null; }
-        JsonDoc doc = parsed.PayloadDoc();
+        JsonDoc? doc = parsed.PayloadDoc();
+        if (doc == null || doc.root < 0) { return null; }
         int r = doc.root;
 
         int roomSlot = doc.Get(r, "room");
