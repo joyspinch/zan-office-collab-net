@@ -9,12 +9,12 @@ namespace Zan.Office.Collab.Net;
 // Stateless RFC 7519 HS256 JWT facade for enterprise Collab Server auth,
 // backed directly by zero-DOM Zan.Security.Cryptography.Jwt + JsonDoc.
 public static class CollabJwt {
-    public static string Base64UrlEncode(byte[] data) {
+    public static string? Base64UrlEncode(byte[] data) {
         if (data == null || data.Length == 0) { return ""; }
         return Jwt.Base64UrlEncode(data, data.Length);
     }
 
-    public static byte[] Base64UrlDecode(string b64url) {
+    public static byte[]? Base64UrlDecode(string b64url) {
         if (b64url == null || b64url == "") { return null; }
         List<int> outLen = new List<int>();
         outLen.Add(0);
@@ -28,7 +28,7 @@ public static class CollabJwt {
         return exact;
     }
 
-    public static string SignHs256(string payloadJson, string secret) {
+    public static string? SignHs256(string payloadJson, string secret) {
         if (secret == null || secret == "") { return ""; }
         string raw = (payloadJson == null || payloadJson.Trim() == "") ? "{}" : payloadJson;
         if (raw != "{}") {
@@ -43,12 +43,12 @@ public static class CollabJwt {
         return Jwt.CreateHs256(raw, secret);
     }
 
-    public static string SignHs256<T>(T claims, string secret) {
+    public static string? SignHs256<T>(T claims, string secret) {
         if ((object)claims == null || secret == null || secret == "") { return ""; }
         return Jwt.SignHs256<T>(claims, secret);
     }
 
-    public static string SignUser(string userId, string userName, string role, string roomId, long expUnixSec, string secret) {
+    public static string? SignUser(string userId, string userName, string role, string roomId, long expUnixSec, string secret) {
         if (userId == null || userId == "" || secret == null || secret == "") { return ""; }
         string payload = Json.Obj(
             "sub", userId,
@@ -60,7 +60,7 @@ public static class CollabJwt {
         return Jwt.CreateHs256(payload, secret);
     }
 
-    private static JwtToken ParseVerified(string token, string secret, long nowUnixSec) {
+    private static JwtToken? ParseVerified(string token, string secret, long nowUnixSec) {
         if (token == null || secret == null || token == "" || secret == "") { return null; }
         long now = nowUnixSec > 0L ? nowUnixSec : (DateTime.UtcNow().ToUnixMilliseconds() / 1000L);
         JwtToken parsed = Jwt.ParseHs256(token, secret, now);
@@ -74,14 +74,14 @@ public static class CollabJwt {
 
     public static bool VerifyHs256(string token, string secret, long nowUnixSec, out string payloadJson) {
         payloadJson = "";
-        JwtToken parsed = CollabJwt.ParseVerified(token, secret, nowUnixSec);
+        JwtToken? parsed = CollabJwt.ParseVerified(token, secret, nowUnixSec);
         if (parsed == null) { return false; }
         payloadJson = parsed.PayloadJson();
         return true;
     }
 
-    public static CollabUserCtx VerifyToUserCtx(string token, string secret, string expectedRoomId, long nowUnixSec) {
-        JwtToken parsed = CollabJwt.ParseVerified(token, secret, nowUnixSec);
+    public static CollabUserCtx? VerifyToUserCtx(string token, string secret, string expectedRoomId, long nowUnixSec) {
+        JwtToken? parsed = CollabJwt.ParseVerified(token, secret, nowUnixSec);
         if (parsed == null) { return null; }
         JsonDoc? doc = parsed.PayloadDoc();
         if (doc == null || doc.root < 0) { return null; }

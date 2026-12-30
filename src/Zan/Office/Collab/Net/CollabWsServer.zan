@@ -21,8 +21,8 @@ public partial class CollabWsServer : IDisposable {
     public string keyFile;
     public bool useTls;
     public CollabRoomStore store;
-    public WebSocketServer ws;
-    public WssServer wss;
+    public WebSocketServer? ws;
+    public WssServer? wss;
     private object stateLock;
     public Dictionary<string, CollabServerRoom> rooms;
     public Dictionary<string, CollabClientConn> clientConns;
@@ -50,10 +50,10 @@ public partial class CollabWsServer : IDisposable {
             if (this.wss == null) {
                 throw new InvalidOperationException("无法加载 TLS 证书或私钥: cert=" + this.certFile + " key=" + this.keyFile);
             }
-            this.wss.maxConnections = CollabWsServer.MaxActiveBindings;
+            this.wss!.maxConnections = CollabWsServer.MaxActiveBindings;
         } else {
             this.ws = new WebSocketServer(this.host, this.port);
-            this.ws.maxConnections = CollabWsServer.MaxActiveBindings;
+            this.ws!.maxConnections = CollabWsServer.MaxActiveBindings;
         }
         this.stateLock = new object();
         this.rooms = new Dictionary<string, CollabServerRoom>();
@@ -163,7 +163,7 @@ public partial class CollabWsServer : IDisposable {
             copy.authToken = "";
             this.authTokenDirectory[token] = copy;
             foreach (string rk in this.rooms) {
-                CollabServerRoom r = null;
+                CollabServerRoom r;
                 if (this.rooms.TryGetValue(rk, out r) && r != null) {
                     r.RegisterAuthToken(token, copy);
                 }
@@ -175,7 +175,7 @@ public partial class CollabWsServer : IDisposable {
         lock (this.stateLock) {
             this.requireAuthoritativeAuth = strict;
             foreach (string rk in this.rooms) {
-                CollabServerRoom r = null;
+                CollabServerRoom r;
                 if (this.rooms.TryGetValue(rk, out r) && r != null) {
                     r.SetRequireAuthoritativeAuth(strict);
                 }
@@ -190,7 +190,7 @@ public partial class CollabWsServer : IDisposable {
         }
         room.requireAuthoritativeAuth = this.requireAuthoritativeAuth;
         foreach (string tk in this.authTokenDirectory) {
-            CollabUserCtx uctx = null;
+            CollabUserCtx uctx;
             if (this.authTokenDirectory.TryGetValue(tk, out uctx) && uctx != null) {
                 room.RegisterAuthToken(tk, uctx);
             }
@@ -207,7 +207,7 @@ public partial class CollabWsServer : IDisposable {
         lock (this.stateLock) {
             this.authToken = token == null ? "" : token;
             foreach (string rk in this.rooms) {
-                CollabServerRoom r = null;
+                CollabServerRoom r;
                 if (this.rooms.TryGetValue(rk, out r) && r != null) {
                     r.authToken = this.authToken;
                 }
@@ -251,9 +251,9 @@ public partial class CollabWsServer : IDisposable {
     }
 
     // 仅在锁内查找，调用方使用时连接可能已经关闭或被重连替换。
-    public CollabClientConn FindClient(string clientId) {
+    public CollabClientConn? FindClient(string clientId) {
         lock (this.stateLock) {
-            CollabClientConn conn = null;
+            CollabClientConn conn;
             if (clientId != null && this.clientConns.TryGetValue(clientId, out conn)) { return conn; }
             return null;
         }
@@ -261,7 +261,7 @@ public partial class CollabWsServer : IDisposable {
 
     public long RoomServerRev(string roomId) {
         lock (this.stateLock) {
-            CollabServerRoom r = null;
+            CollabServerRoom r;
             if (this.rooms.TryGetValue(roomId, out r) && r != null) {
                 return r.serverRev;
             }
@@ -274,13 +274,13 @@ public partial class CollabWsServer : IDisposable {
         Socket.Initialize();
         this.running = true;
         if (this.wss != null) {
-            this.wss.OnContextMessage(this.OnWssMessage);
-            this.wss.OnClose(this.OnWssClose);
-            this.serverTask = Task.Spawn(this.wss.Start());
+            this.wss!.OnContextMessage(this.OnWssMessage);
+            this.wss!.OnClose(this.OnWssClose);
+            this.serverTask = Task.Spawn(this.wss!.Start());
         } else if (this.ws != null) {
-            this.ws.OnContextMessage(this.OnWsMessage);
-            this.ws.OnClose(this.OnWsClose);
-            this.serverTask = Task.Spawn(this.ws.Start());
+            this.ws!.OnContextMessage(this.OnWsMessage);
+            this.ws!.OnClose(this.OnWsClose);
+            this.serverTask = Task.Spawn(this.ws!.Start());
         }
     }
 
@@ -289,36 +289,36 @@ public partial class CollabWsServer : IDisposable {
         Socket.Initialize();
         this.running = true;
         if (this.wss != null) {
-            this.wss.OnContextMessage(this.OnWssMessage);
-            this.wss.OnClose(this.OnWssClose);
-            await this.wss.Start();
+            this.wss!.OnContextMessage(this.OnWssMessage);
+            this.wss!.OnClose(this.OnWssClose);
+            await this.wss!.Start();
         } else if (this.ws != null) {
-            this.ws.OnContextMessage(this.OnWsMessage);
-            this.ws.OnClose(this.OnWsClose);
-            await this.ws.Start();
+            this.ws!.OnContextMessage(this.OnWsMessage);
+            this.ws!.OnClose(this.OnWsClose);
+            await this.ws!.Start();
         }
     }
 
     public void Stop() {
         this.running = false;
         if (this.ws != null) {
-            this.ws.OnContextMessage(null);
-            this.ws.OnClose(null);
-            this.ws.OnConnect(null);
-            this.ws.OnMessage(null);
-            this.ws.Stop();
+            this.ws!.OnContextMessage(null);
+            this.ws!.OnClose(null);
+            this.ws!.OnConnect(null);
+            this.ws!.OnMessage(null);
+            this.ws!.Stop();
         }
         if (this.wss != null) {
-            this.wss.OnContextMessage(null);
-            this.wss.OnClose(null);
-            this.wss.OnConnect(null);
-            this.wss.OnMessage(null);
-            this.wss.Stop();
+            this.wss!.OnContextMessage(null);
+            this.wss!.OnClose(null);
+            this.wss!.OnConnect(null);
+            this.wss!.OnMessage(null);
+            this.wss!.Stop();
         }
         lock (this.stateLock) {
             if (this.store != null) {
                 foreach (string rk in this.rooms) {
-                    CollabServerRoom r = null;
+                    CollabServerRoom r;
                     if (this.rooms.TryGetValue(rk, out r) && r != null) {
                         this.store.SaveRoom(r);
                     }
@@ -334,7 +334,7 @@ public partial class CollabWsServer : IDisposable {
         this.Stop();
     }
 
-    CollabConnBinding FindBindingLocked(CollabClientConn conn) {
+    CollabConnBinding? FindBindingLocked(CollabClientConn conn) {
         for (int i = 0; i < this.connBindings.Count; i = i + 1) {
             if (this.connBindings[i].conn != null && this.connBindings[i].conn.SameHandle(conn)) {
                 return this.connBindings[i];
@@ -357,12 +357,12 @@ public partial class CollabWsServer : IDisposable {
         return b;
     }
 
-    CollabConnBinding RemoveBindingLocked(CollabClientConn conn) {
+    CollabConnBinding? RemoveBindingLocked(CollabClientConn conn) {
         if (conn == null) { return null; }
         return this.RemoveRawBindingLocked(conn.wsConn, conn.wssConn);
     }
 
-    CollabConnBinding RemoveRawBindingLocked(WebSocketConnection wsConn, WssConnection wssConn) {
+    CollabConnBinding? RemoveRawBindingLocked(WebSocketConnection? wsConn, WssConnection? wssConn) {
         for (int i = 0; i < this.connBindings.Count; i = i + 1) {
             if (this.connBindings[i].conn != null && this.connBindings[i].conn.SameAs(wsConn, wssConn)) {
                 CollabConnBinding b = this.connBindings[i];
@@ -373,10 +373,10 @@ public partial class CollabWsServer : IDisposable {
         return null;
     }
 
-    private void DetachBindingRoomsLocked(CollabConnBinding binding, WebSocketConnection wsConn, WssConnection wssConn,
+    private void DetachBindingRoomsLocked(CollabConnBinding? binding, WebSocketConnection? wsConn, WssConnection? wssConn,
         bool requireActiveHandle, List<CollabClientConn> drainTargets, List<CollabClientConn> overflowEvict) {
         if (binding == null || binding.clientId == "") { return; }
-        CollabClientConn cur = null;
+        CollabClientConn cur;
         bool hasCur = this.clientConns.TryGetValue(binding.clientId, out cur) && cur != null;
         if (requireActiveHandle && !hasCur) { return; }
         bool isCurrentConn = !hasCur || cur.SameAs(wsConn, wssConn);
@@ -385,14 +385,14 @@ public partial class CollabWsServer : IDisposable {
         }
         if (!isCurrentConn) { return; }
         for (int ri = 0; ri < binding.roomIds.Count; ri = ri + 1) {
-            CollabServerRoom room = null;
+            CollabServerRoom room;
             if (this.rooms.TryGetValue(binding.roomIds[ri], out room) && room != null) {
                 List<CollabDispatchItem> dispatches = room.RemoveMember(binding.clientId);
                 if (dispatches == null) { continue; }
                 for (int di = 0; di < dispatches.Count; di = di + 1) {
                     CollabDispatchItem item = dispatches[di];
                     if (item == null || item.envelope == null) { continue; }
-                    CollabClientConn dstConn = null;
+                    CollabClientConn dstConn;
                     if (this.clientConns.TryGetValue(item.targetClientId, out dstConn) && dstConn != null && dstConn.IsConnected()) {
                         this.EnqueueLocked(dstConn, item.envelope.EncodeJson(), drainTargets, overflowEvict);
                     }
@@ -412,8 +412,8 @@ public partial class CollabWsServer : IDisposable {
         return rej.EncodeJson();
     }
 
-    private CollabClientConn ResolveCanonicalConn(WebSocketConnection wsConn, WssConnection wssConn) {
-        CollabClientConn found = null;
+    private CollabClientConn ResolveCanonicalConn(WebSocketConnection? wsConn, WssConnection? wssConn) {
+        CollabClientConn? found = null;
         lock (this.stateLock) {
             for (int i = 0; i < this.connBindings.Count; i = i + 1) {
                 CollabConnBinding b = this.connBindings[i];
@@ -442,7 +442,7 @@ public partial class CollabWsServer : IDisposable {
     private bool IsBoundConnection(CollabClientConn conn) {
         if (conn == null) { return false; }
         lock (this.stateLock) {
-            CollabConnBinding preBind = this.FindBindingLocked(conn);
+            CollabConnBinding? preBind = this.FindBindingLocked(conn);
             return preBind != null && preBind.clientId != "";
         }
     }
@@ -457,14 +457,14 @@ public partial class CollabWsServer : IDisposable {
         int ignored = await this.HandleCloseAsync(null, conn);
     }
 
-    async int HandleCloseAsync(WebSocketConnection wsConn, WssConnection wssConn) {
+    async int HandleCloseAsync(WebSocketConnection? wsConn, WssConnection? wssConn) {
         if (wsConn == null && wssConn == null) { return 0; }
         List<CollabClientConn> drainTargets = new List<CollabClientConn>();
         List<CollabClientConn> overflowEvict = new List<CollabClientConn>();
 
         lock (this.stateLock) {
             try {
-                CollabConnBinding binding = this.RemoveRawBindingLocked(wsConn, wssConn);
+                CollabConnBinding? binding = this.RemoveRawBindingLocked(wsConn, wssConn);
                 this.DetachBindingRoomsLocked(binding, wsConn, wssConn, false, drainTargets, overflowEvict);
             } catch (Exception) {
                 // best-effort: fall back on malformed optional input

@@ -13,8 +13,8 @@ namespace Zan.Office.Collab.Net;
 public class CollabClientConn {
     public static readonly int MaxOutboundQueue = 1024;
 
-    public WebSocketConnection wsConn;
-    public WssConnection wssConn;
+    public WebSocketConnection? wsConn;
+    public WssConnection? wssConn;
     private object sendLock;
     private Queue<string> sendQueue;
     private long queuedBytes;
@@ -25,7 +25,7 @@ public class CollabClientConn {
     private long drainTask;
     private long closeTask;
 
-    public CollabClientConn(WebSocketConnection wsConn, WssConnection wssConn) {
+    public CollabClientConn(WebSocketConnection? wsConn, WssConnection? wssConn) {
         this.wsConn = wsConn;
         this.wssConn = wssConn;
         this.sendLock = new object();
@@ -48,12 +48,12 @@ public class CollabClientConn {
     }
 
     private bool TransportConnected() {
-        if (this.wsConn != null) { return this.wsConn.connected; }
-        if (this.wssConn != null) { return this.wssConn.connected; }
+        if (this.wsConn != null) { return this.wsConn!.connected; }
+        if (this.wssConn != null) { return this.wssConn!.connected; }
         return false;
     }
 
-    public bool SameAs(WebSocketConnection ws, WssConnection wss) {
+    public bool SameAs(WebSocketConnection? ws, WssConnection? wss) {
         if (ws != null && this.wsConn == ws) { return true; }
         if (wss != null && this.wssConn == wss) { return true; }
         return false;
@@ -66,9 +66,9 @@ public class CollabClientConn {
         return false;
     }
 
-    private async int RawSendAsync(string text) {
-        if (this.wsConn != null) { return await this.wsConn.SendAsync(text); }
-        if (this.wssConn != null) { return await this.wssConn.SendAsync(text); }
+    private async int RawSendAsync(string? text) {
+        if (this.wsConn != null) { return await this.wsConn!.SendAsync(text); }
+        if (this.wssConn != null) { return await this.wssConn!.SendAsync(text); }
         return -1;
     }
 
@@ -104,7 +104,7 @@ public class CollabClientConn {
     public async int DrainOutboundAsync() {
         int lastRes = 0;
         while (true) {
-            string next = null;
+            string? next = null;
             lock (this.sendLock) {
                 if (this.stopped || !this.TransportConnected()) {
                     this.StopLocked(false);
@@ -115,7 +115,7 @@ public class CollabClientConn {
                     return lastRes;
                 }
                 next = this.sendQueue.Dequeue();
-                this.queuedBytes = this.queuedBytes - next.Length;
+                this.queuedBytes = this.queuedBytes - next!.Length;
             }
             try {
                 lastRes = await this.RawSendAsync(next);
@@ -123,7 +123,7 @@ public class CollabClientConn {
                 lastRes = -1;
             }
             // TCP 可能只写出了帧的一部分，此时继续写下一帧会破坏消息边界。
-            if (lastRes != next.Length + WsFrame.HeaderLen(next.Length)) {
+            if (lastRes != next!.Length + WsFrame.HeaderLen(next!.Length)) {
                 lock (this.sendLock) {
                     this.StopLocked(true);
                 }
@@ -158,15 +158,15 @@ public class CollabClientConn {
             abort = this.aborted;
         }
         if (abort) {
-            if (this.wsConn != null) { this.wsConn.Abort(); }
-            if (this.wssConn != null) { this.wssConn.Abort(); }
+            if (this.wsConn != null) { this.wsConn!.Abort(); }
+            if (this.wssConn != null) { this.wssConn!.Abort(); }
             return;
         }
         if (this.wsConn != null) {
-            try { this.closeTask = Task.Spawn(this.wsConn.CloseAsync()); } catch (Exception) { /* best-effort: preserve original error over resource close/dispose failure */ }
+            try { this.closeTask = Task.Spawn(this.wsConn!.CloseAsync()); } catch (Exception) { /* best-effort: preserve original error over resource close/dispose failure */ }
         }
         if (this.wssConn != null) {
-            try { this.closeTask = Task.Spawn(this.wssConn.CloseAsync()); } catch (Exception) { /* best-effort: ignore non-fatal transport send/flush failure */ }
+            try { this.closeTask = Task.Spawn(this.wssConn!.CloseAsync()); } catch (Exception) { /* best-effort: ignore non-fatal transport send/flush failure */ }
         }
     }
 }

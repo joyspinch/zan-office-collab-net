@@ -170,11 +170,11 @@ public partial class CollabWsServer {
         CollabUserCtx? jctx = CollabUserCtx.DecodeJson(permJson);
         string tok = jctx != null ? jctx.authToken : "";
         if (this.jwtSecret != "" && tok != "" && tok.IndexOf(".") >= 0) {
-            CollabUserCtx jwtCtx = CollabJwt.VerifyToUserCtx(tok, this.jwtSecret, "", 0L);
+            CollabUserCtx? jwtCtx = CollabJwt.VerifyToUserCtx(tok, this.jwtSecret, "", 0L);
             if (jwtCtx != null) { return true; }
         }
         if (this.authTokenDirectory.Count > 0 || this.requireAuthoritativeAuth) {
-            CollabUserCtx dirCtx = null;
+            CollabUserCtx dirCtx;
             return tok != "" && this.authTokenDirectory.TryGetValue(tok, out dirCtx) && dirCtx != null;
         }
         if (this.authToken != "") {
@@ -208,14 +208,14 @@ public partial class CollabWsServer {
     }
 
     private async void ReplyPingEnvelopeAsync(CollabClientConn conn, CollabEnvelope env) {
-        CollabEnvelope pong = null;
+        CollabEnvelope? pong = null;
         lock (this.stateLock) {
-            CollabConnBinding pb = this.FindBindingLocked(conn);
+            CollabConnBinding? pb = this.FindBindingLocked(conn);
             if (pb != null) {
                 pb.Touch(Environment.TickCount64);
                 string rid = env.roomId;
                 if (rid == "" && pb.roomIds.Count == 1) { rid = pb.roomIds[0]; }
-                CollabServerRoom boundRoom = null;
+                CollabServerRoom boundRoom;
                 if (rid != "" && pb.roomIds.Contains(rid) && this.rooms.TryGetValue(rid, out boundRoom)
                     && boundRoom != null && (env.docId == "" || env.docId == boundRoom.docId)) {
                     pong = boundRoom.BuildPong(pb.clientId);
@@ -234,7 +234,7 @@ public partial class CollabWsServer {
 
     private bool CheckBindingAndRateLocked(CollabClientConn conn, CollabEnvelope env, string senderCid,
         long nowMs, List<CollabClientConn> drainTargets, List<CollabClientConn> evictedConns) {
-        CollabConnBinding binding = this.FindBindingLocked(conn);
+        CollabConnBinding? binding = this.FindBindingLocked(conn);
         if (binding != null && binding.clientId != "") {
             binding.Touch(nowMs);
             if (senderCid != binding.clientId) {
@@ -283,7 +283,7 @@ public partial class CollabWsServer {
         if (this.jwtSecret != "") {
             string jtok = jctx != null ? jctx.authToken : "";
             if (jtok != "" && jtok.IndexOf(".") >= 0) {
-                CollabUserCtx jwtCtx = CollabJwt.VerifyToUserCtx(jtok, this.jwtSecret, env.roomId, 0L);
+                CollabUserCtx? jwtCtx = CollabJwt.VerifyToUserCtx(jtok, this.jwtSecret, env.roomId, 0L);
                 if (jwtCtx != null) {
                     authoritativeJoinCtx = jwtCtx;
                     if (authoritativeJoinCtx.userId != null && authoritativeJoinCtx.userId != "") {
@@ -295,7 +295,7 @@ public partial class CollabWsServer {
         }
         if (!jwtAuthed && (this.authTokenDirectory.Count > 0 || this.requireAuthoritativeAuth || this.jwtSecret != "")) {
             string tok = jctx != null ? jctx.authToken : "";
-            CollabUserCtx dirCtx = null;
+            CollabUserCtx dirCtx;
             if (tok == "" || !this.authTokenDirectory.TryGetValue(tok, out dirCtx) || dirCtx == null) {
                 if (conn.IsConnected()) {
                     this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "服务端权威令牌或 JWT 无效/已过期"), drainTargets, evictedConns);
@@ -315,10 +315,10 @@ public partial class CollabWsServer {
                 return false;
             }
         }
-        CollabClientConn existingConn = null;
+        CollabClientConn existingConn;
         if (this.clientConns.TryGetValue(senderCid, out existingConn)
             && existingConn != null && !existingConn.SameHandle(conn) && existingConn.IsConnected()) {
-            CollabConnBinding oldBind = this.FindBindingLocked(existingConn);
+            CollabConnBinding? oldBind = this.FindBindingLocked(existingConn);
             string oldUid = (oldBind != null && oldBind.userId != null) ? oldBind.userId : "";
             if (!(oldUid == "" || incomingJoinUid == "" || oldUid == incomingJoinUid)) {
                 if (conn.IsConnected()) {
@@ -330,11 +330,11 @@ public partial class CollabWsServer {
         return true;
     }
 
-    private CollabServerRoom ResolveOrCreateRoomLocked(CollabClientConn conn, CollabEnvelope env,
+    private CollabServerRoom? ResolveOrCreateRoomLocked(CollabClientConn conn, CollabEnvelope env,
         CollabUserCtx authoritativeJoinCtx, List<CollabClientConn> drainTargets,
         List<CollabClientConn> evictedConns, out bool createdNewRoom) {
         createdNewRoom = false;
-        CollabServerRoom room = null;
+        CollabServerRoom room;
         if (this.rooms.TryGetValue(env.roomId, out room) && room != null) { return room; }
         if (env.kind != CollabMsgKind.JoinReq) {
             if (conn.IsConnected()) {
@@ -394,7 +394,7 @@ public partial class CollabWsServer {
                         try { this.store.SaveRoomSnapshot(room); } catch (Exception) { /* best-effort */ }
                     }
                 }
-                CollabClientConn prevConn = null;
+                CollabClientConn prevConn;
                 if (this.clientConns.TryGetValue(senderCid, out prevConn)
                     && prevConn != null && !prevConn.SameHandle(conn)) {
                     this.RemoveBindingLocked(prevConn);
@@ -416,7 +416,7 @@ public partial class CollabWsServer {
                 else { this.store.WriteMeta(room); }
             } catch (Exception) { /* best-effort */ }
         } else if (env.kind == CollabMsgKind.Leave) {
-            CollabConnBinding leaveBind = this.FindBindingLocked(conn);
+            CollabConnBinding? leaveBind = this.FindBindingLocked(conn);
             if (leaveBind != null) { leaveBind.RemoveRoom(env.roomId); }
         } else if (env.kind == CollabMsgKind.VersionCreateReq && this.store != null && room.nextVersionSeq > prevNextVerSeq) {
             try { this.store.SaveRoomEx(room, false); } catch (Exception) { /* best-effort */ }
@@ -427,7 +427,7 @@ public partial class CollabWsServer {
         for (int i = 0; i < dispatches.Count; i = i + 1) {
             CollabDispatchItem item = dispatches[i];
             if (item == null || item.envelope == null) { continue; }
-            CollabClientConn dstConn = null;
+            CollabClientConn dstConn;
             this.clientConns.TryGetValue(item.targetClientId, out dstConn);
             if (dstConn == null && item.targetClientId == senderCid) { dstConn = conn; }
             if (dstConn != null && dstConn.IsConnected()) {
@@ -454,7 +454,7 @@ public partial class CollabWsServer {
             if (await this.RejectPreAuthLargePacketAsync(conn, rawMsg)) { return ""; }
         }
 
-        CollabEnvelope env = null;
+        CollabEnvelope? env = null;
         try { env = CollabEnvelope.DecodeJson(rawMsg); } catch (Exception) { return ""; }
         if (env == null) { return ""; }
         if (env.kind == CollabMsgKind.Ping) {
@@ -486,11 +486,11 @@ public partial class CollabWsServer {
                         this.EnqueueLocked(conn, CollabWsServer.BuildRejectJson(env.roomId, env.docId, "", "缺少客户端标识"), drainTargets, evictedConns);
                     }
                 } else if (this.CheckBindingAndRateLocked(conn, env, senderCid, nowMs, drainTargets, evictedConns)) {
-                    CollabUserCtx authCtx = null;
+                    CollabUserCtx authCtx;
                     string joinUid = "";
                     if (this.AuthenticateJoinLocked(conn, env, senderCid, drainTargets, evictedConns, out authCtx, out joinUid)) {
                         bool createdNew = false;
-                        CollabServerRoom room = this.ResolveOrCreateRoomLocked(conn, env, authCtx, drainTargets, evictedConns, out createdNew);
+                        CollabServerRoom? room = this.ResolveOrCreateRoomLocked(conn, env, authCtx, drainTargets, evictedConns, out createdNew);
                         if (room != null) {
                             this.ApplyRoomEnvelopeLocked(conn, room, createdNew, env, senderCid, authCtx, joinUid, drainTargets, evictedConns);
                         }
